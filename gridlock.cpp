@@ -381,8 +381,9 @@ enum Key {
   K_OK,
   K_FIRE,
   K_AIM,
+  K_JET,
   K_COUNT
-};  // F G H E Q X V T 1-5 RETURN, left mouse (or ctrl), right mouse
+};  // F G H E Q X V T 1-5 RETURN, left mouse (or ctrl), right mouse, alt
 struct Input {
   bool down[K_COUNT] = {}, hit[K_COUNT] = {}, rel[K_COUNT] = {};
   bool any = false;
@@ -34932,7 +34933,8 @@ enum SnapFlag {
   SNF_LAND = 64,
   SNF_BRAKE = 128,
   SNF_BOARD = 256,
-  SNF_HIDE = 512
+  SNF_HIDE = 512,
+  SNF_JET = 1024
 };  // BOARD: draw the skateboard. HIDE: the player is inside something closed
 enum PMode {
   PM_FOOT,
@@ -35112,7 +35114,8 @@ struct Hero {
   vec3 p{-33, 0, -1}, v;
   float yaw = 0;
   int veh = -1;
-  float hp = 1, armor = 0, stamina = 1;
+  float hp = 1, armor = 0, stamina = 1, jet = 1;
+  bool jetOn = false, jetLock = false;
   long cash = 40;
   float heat = 0;
   int weapon = WP_FISTS, ammo[WP_N] = {};
@@ -35136,6 +35139,122 @@ struct Hero {
   }
 };
 static Hero hero;
+// ---- dual-tank jetpack: torso-aligned frame, 3D model with harness straps, and nozzle tips ----
+static void jetFrame(const Skel &s, vec3 &org, vec3 &rt, vec3 &up, vec3 &bk) {
+  const vec3 pv = s.j[J_PELVIS], ch = s.j[J_CHEST], shl = s.j[J_SHL], shr = s.j[J_SHR];
+  up = norm(ch - pv);
+  vec3 sr = norm(shr - shl);
+  vec3 fwd = norm(cross(up, sr));
+  bk = -fwd;
+  rt = norm(cross(up, bk));
+  org = lerp(pv, ch, .56f) + bk * .125f;
+}
+static void jetNozzles(const Skel &s, vec3 &nL, vec3 &nR, vec3 &dir) {
+  vec3 org, rt, up, bk;
+  jetFrame(s, org, rt, up, bk);
+  nL = org + rt * -.102f + up * -.260f + bk * .102f;
+  nR = org + rt * .102f + up * -.260f + bk * .102f;
+  dir = norm(-up + bk * .18f);
+}
+static void drawJetpack(MB &b, const Skel &s, bool on) {
+  vec3 org, rt, up, bk;
+  jetFrame(s, org, rt, up, bk);
+  mat4 X;
+  X.m[0] = rt.x;
+  X.m[1] = rt.y;
+  X.m[2] = rt.z;
+  X.m[4] = up.x;
+  X.m[5] = up.y;
+  X.m[6] = up.z;
+  X.m[8] = bk.x;
+  X.m[9] = bk.y;
+  X.m[10] = bk.z;
+  X.m[12] = org.x;
+  X.m[13] = org.y;
+  X.m[14] = org.z;
+  mat4 keepX = b.X;
+  Finish keepSt = b.st;
+  b.X = X;
+  // Backplate and horizontal tank clamp bands
+  b.st = S(0x252830, M_METAL, .52f, 0, .45f);
+  b.roundBox({0, .01f, .012f}, {.135f, .165f, .016f}, .008f);
+  b.st = S(0x1b1d23, M_METAL, .45f, 0, .55f);
+  b.roundBox({0, .085f, .082f}, {.162f, .016f, .072f}, .005f);
+  b.roundBox({0, -.075f, .082f}, {.162f, .016f, .072f}, .005f);
+  // Central fuel manifold + copper feed pipes
+  b.st = S(0xf0ad1a, M_CARPAINT, .30f);
+  b.roundBox({0, .125f, .085f}, {.038f, .042f, .034f}, .008f);
+  b.st = S(0xb87333, M_METAL, .28f, 0, .9f);
+  for (float sd : {-1.f, 1.f}) {
+    b.cyl({sd * .030f, .145f, .085f}, {sd * .088f, .180f, .085f}, .011f, .011f, 8);
+    b.cyl({sd * .026f, -.115f, .085f}, {sd * .088f, -.130f, .085f}, .009f, .009f, 8);
+  }
+  // Twin propellant tanks with domed caps, hazard bands, and flared thruster nozzles
+  for (float sd : {-1.f, 1.f}) {
+    float tx = sd * .088f, tz = .085f;
+    b.st = S(0xcbd2da, M_METAL, .20f, 0, .95f);
+    b.cyl({tx, -.125f, tz}, {tx, .130f, tz}, .066f, .066f, 14);
+    b.st = S(0xf5b824, M_CARPAINT, .28f);
+    b.cyl({tx, .015f, tz}, {tx, .055f, tz}, .0685f, .0685f, 14, false);
+    b.st = S(0xdc3622, M_CARPAINT, .25f);
+    b.cyl({tx, .130f, tz}, {tx, .162f, tz}, .066f, .052f, 14, false);
+    b.cyl({tx, .162f, tz}, {tx, .184f, tz}, .052f, .020f, 14, true);
+    b.st = S(0x343842, M_METAL, .38f, 0, .8f);
+    b.cyl({tx, -.162f, tz}, {tx, -.125f, tz}, .028f, .066f, 14, false);
+    vec3 tip{tx + sd * .014f, -.255f, tz + .016f};
+    b.st = S(0x282b34, M_METAL, .32f, 0, .85f);
+    b.cyl(tip, {tx, -.160f, tz}, .048f, .024f, 12, false);
+    if (on) {
+      b.st = S(0xffc252, M_GLOW, .2f, 1.f);
+      b.cyl(tip + vec3{0, .010f, 0}, {tx, -.175f, tz}, .038f, .018f, 10, true);
+    }
+  }
+  // Harness straps wrapping shoulders, chest, and waist
+  auto strap = [&](vec3 a, vec3 c, vec3 outN, float w, float thick) {
+    vec3 d = c - a;
+    if (len(d) < 1e-4f) return;
+    vec3 f = norm(d), n = norm(projPlane(outN, f)), s_ = norm(cross(n, f));
+    mat4 Sx;
+    Sx.m[0] = f.x;
+    Sx.m[1] = f.y;
+    Sx.m[2] = f.z;
+    Sx.m[4] = n.x;
+    Sx.m[5] = n.y;
+    Sx.m[6] = n.z;
+    Sx.m[8] = s_.x;
+    Sx.m[9] = s_.y;
+    Sx.m[10] = s_.z;
+    Sx.m[12] = (a.x + c.x) * .5f;
+    Sx.m[13] = (a.y + c.y) * .5f;
+    Sx.m[14] = (a.z + c.z) * .5f;
+    b.X = X * Sx;
+    b.box({0, 0, 0}, {len(d) * .5f + .004f, thick * .5f, w * .5f});
+  };
+  b.st = S(0x1f2026, M_CLOTH, .90f);
+  for (float sd : {-1.f, 1.f}) {
+    vec3 p0{sd * .095f, .150f, .010f}, p1{sd * .118f, .242f, -.092f}, p2{sd * .108f, .155f, -.258f}, p3{sd * .100f, -.105f, -.248f},
+        p4{sd * .172f, -.105f, -.125f}, p5{sd * .115f, -.105f, .010f};
+    strap(p0, p1, {sd * .2f, 1, .3f}, .040f, .012f);
+    strap(p1, p2, {sd * .2f, .5f, -1}, .040f, .012f);
+    strap(p2, p3, {sd * .1f, 0, -1}, .040f, .012f);
+    strap(p3, p4, {sd, 0, -.5f}, .038f, .012f);
+    strap(p4, p5, {sd, 0, .5f}, .038f, .012f);
+  }
+  strap({-.105f, .055f, -.260f}, {.105f, .055f, -.260f}, {0, 0, -1}, .032f, .012f);
+  strap({-.100f, -.105f, -.250f}, {.100f, -.105f, -.250f}, {0, 0, -1}, .038f, .012f);
+  b.X = X;
+  b.st = S(0xcad0d8, M_METAL, .25f, 0, .9f);
+  b.roundBox({0, .055f, -.268f}, {.026f, .021f, .009f}, .004f);
+  b.roundBox({0, -.105f, -.258f}, {.028f, .023f, .009f}, .004f);
+  b.X = keepX;
+  b.st = keepSt;
+  if (on) {
+    vec3 nL, nR, dir;
+    jetNozzles(s, nL, nR, dir);
+    float fl = .85f + .25f * sinf(gTime * 47.f);
+    R.light((nL + nR) * .5f + dir * .35f, vec3{1.f, .52f, .16f} * (4.5f * fl), 8.5f);
+  }
+}
 // ---- particles, tyre marks and everything else that glows, smokes or splashes ----
 struct Particle {
   vec3 p, v;
@@ -35625,6 +35744,25 @@ struct Fx {
     }
     if ((s.flags & SNF_BRAKE) && sp > 2)
       for (int i = rate(12, 30, dt); i > 0; i--) add(s.boardP, s.vel * .2f + r.dir() * .3f, .6f, .05f, .32f, {.72f, .68f, .62f}, .18f, VAPOUR, -.1f, 2);
+    if (s.flags & SNF_JET) {
+      vec3 nL, nR, dir;
+      jetNozzles(s.sk, nL, nR, dir);
+      for (int i = rate(13, 180, dt); i > 0; i--) {
+        vec3 o = (i & 1 ? nL : nR) + r.dir() * .018f;
+        vec3 v = s.vel * .35f + dir * r.r(6.5f, 11.5f) + r.dir() * r.r(.3f, 1.1f);
+        add(o, v, r.r(.07f, .16f), r.r(.055f, .085f), r.r(.14f, .22f), {1.f, .78f, .35f}, .92f, FLAME, -1.5f, 3.5f);
+      }
+      for (int i = rate(14, 70, dt); i > 0; i--) {
+        vec3 o = (i & 1 ? nL : nR) + dir * .18f + r.dir() * .04f;
+        vec3 v = s.vel * .25f + dir * r.r(2.5f, 5.5f) + r.dir() * r.r(.4f, 1.3f);
+        add(o, v, r.r(.35f, .75f), r.r(.09f, .15f), r.r(.45f, .80f), {.76f, .74f, .70f}, .26f, VAPOUR, -.4f, 2.2f);
+      }
+      for (int i = rate(15, 45, dt); i > 0; i--) {
+        vec3 o = (i & 1 ? nL : nR) + dir * .08f;
+        vec3 v = s.vel * .4f + dir * r.r(8.f, 14.f) + r.dir() * r.r(.8f, 2.4f);
+        add(o, v, r.r(.12f, .30f), .006f, .002f, {10.f, 5.5f, 1.8f}, 1.f, SPARK, 6.f, 1.2f);
+      }
+    }
     size_t n = 0;
     for (auto &p : ps) {
       p.life -= dt;
@@ -42281,6 +42419,7 @@ struct Scene {
   } chat[2];
   // the air: traffic hum, murmur, park, river, weather
   float hum = 1, crowd = 0, birds = 0, pigeons = 0, gulls = 0, leaves = 0, water = 0, crickets = 0, wind = 0, fall = 0, rain = 0, roof = 0, wet = 0, day = 1,
+        jet = 0,
         core = 1;
   RideIn ride[7];
   SirenIn siren[3];
@@ -42349,8 +42488,10 @@ struct Mixer {
   Siren siren[3];
   struct Amb {
     float hum = 0, crowd = 0, crowdPan = 0, leaves = 0, water = 0, crickets = 0, wind = 0, fall = 0, rain = 0, roof = 0, steam = 0, steamPan = 0, inside = 0,
-          street = .5f, sub = 0, heli = 0, hydPan = 0, founPan = 0, radio = 0, radioPan = 0, radioDull = 0;
+          street = .5f, sub = 0, heli = 0, hydPan = 0, founPan = 0, radio = 0, radioPan = 0, radioDull = 0, jet = 0;
   } am;
+  Svf fjet[4];
+  float jetPh = 0;
   float talk[2] = {}, talkPan[2] = {};
   uint32_t talkKey[2] = {};
   double talkPos[2] = {}, babPos = 0;
@@ -42772,7 +42913,7 @@ struct Mixer {
     Amb &a = am;
     const float hum0 = ease(a.hum, in.hum, .8f), cr0 = ease(a.crowd, in.crowd, 2.5f), lv0 = ease(a.leaves, in.leaves, 1.2f),
                 wa0 = ease(a.water, in.water, 1.2f), ck0 = ease(a.crickets, in.crickets, .8f), wi0 = ease(a.wind, in.wind, 2), fa0 = ease(a.fall, in.fall, 7),
-                ra0 = ease(a.rain, in.rain, 1), ro0 = ease(a.roof, in.roof, 5);
+                ra0 = ease(a.rain, in.rain, 1), ro0 = ease(a.roof, in.roof, 5), jt0 = ease(a.jet, in.jet, 10);
     ease(a.crowdPan, in.crowdPan, 3);
     gustT -= dt;
     if (gustT < 0) {
@@ -42794,7 +42935,13 @@ struct Mixer {
     fa[2].set(72, 1.4f);
     fa[3].set(190, .8f);
     const bool sub = whole + am.sub > .002f, rn = a.rain > .002f, rf = a.roof > .002f, lf = a.leaves > .002f, wt = a.water > .002f,
-               wd = a.wind + a.fall > .002f, ck = a.crickets > .002f;
+               wd = a.wind + a.fall > .002f, ck = a.crickets > .002f, jt = a.jet > .002f;
+    if (jt) {
+      fjet[0].set(230 + 130 * a.jet, .7f);
+      fjet[1].set(760 + 480 * a.jet, .9f);
+      fjet[2].set(250 + 140 * a.jet, .7f);
+      fjet[3].set(840 + 520 * a.jet, .9f);
+    }
     if (rn) {
       fa[4].set(1300, .5f);
       fa[5].set(6200, .5f);
@@ -42868,6 +43015,16 @@ struct Mixer {
         float q = (R2(wi0, a.wind) * gs * .16f + R2(fa0, a.fall) * .36f);
         l += fa[13].bp(w) * q;
         r += fa[14].bp(w2) * q * .9f;
+      }
+      if (jt) {
+        float q = R2(jt0, a.jet);
+        jetPh += (820 + 420 * q) / SR;
+        if (jetPh >= 1) jetPh -= 1;
+        float wh = osc(jetPh) * .022f * q * q;
+        float jl = (fjet[0].lp(brown * 2.4f + w * .35f) * .42f + fjet[1].bp(w) * .28f) * q + wh;
+        float jr = (fjet[2].lp(brown * 2.4f + w2 * .35f) * .42f + fjet[3].bp(w2) * .28f) * q + wh;
+        l += jl;
+        r += jr;
       }
       if (ck) {
         static const float hz[] = {4350, 3870, 4790}, side[] = {-.5f, .6f, .1f};
@@ -43791,6 +43948,7 @@ struct Ears {
     // wind in the ears: falling, flying off a ramp, or a motorcycle at speed
     dive = damp(dive, s.mode == PM_FOOT || s.mode == PM_RAGDOLL || (own && s.mode == PM_BIKE) ? sat((-s.vel.y - 5) / 22) : 0, 6, dt);
     o.fall = (dive + (own && s.mode == PM_BIKE ? .35f * sat((sp - 9) / 40) * sat((sp - 9) / 40) : 0)) * cold;
+    o.jet = (s.flags & SNF_JET) ? (.7f + .3f * slow) : 0;
     if (s.mode == PM_SWIM && !paused) {
       strokeT -= dt * (.55f + sp * .5f);
       if (strokeT < 0) {
@@ -55058,6 +55216,14 @@ struct Skater {
     towOff += DT;
     towBuf = in.hit[K_ACT] && tow < 0 ? .5f : towBuf - DT;
     towCan = tow < 0 && towOff > .5f ? bumper() : -1;
+    if (hero.jetOn) {
+      if (tow >= 0) letGo("");
+      vel.y = std::max(vel.y, 2.5f);
+      vel += norm(flat(hero.look)) * (in.down[K_UP] ? 4.5f : 1.5f);
+      beginRec();
+      toAir(false);
+      return;
+    }
     if (towCan >= 0 && (towBuf > 0 || (in.down[K_ACT] && towOff > 1)))
       grabOn(towCan);
     else if (tow >= 0)
@@ -55249,6 +55415,22 @@ struct Skater {
   void air_(const Input &in) {
     airT += DT;
     vel.y -= GRAV * DT;
+    if (hero.jetOn) {
+      vert = false;
+      vel.y = std::min(14.5f, vel.y + (GRAV + 8.5f) * DT);
+      vec3 lk = norm(flat(hero.look)), hv = flat(vel);
+      if (in.down[K_DOWN]) {
+        hv = damp(hv, {0, 0, 0}, 3.2f, DT);
+      } else {
+        float push = in.down[K_UP] ? 16.5f : 4.2f;
+        hv += lk * (push * DT);
+        float sp = len(hv);
+        if (sp > 26.f) hv *= 26.f / sp;
+      }
+      vel.x = hv.x;
+      vel.z = hv.z;
+      if (cb.on) cb.timer = COMBO_T;
+    }
     airTop = std::max(airTop, pos.y);
     noGrind = std::max(0.f, noGrind - DT);
     if (vert) vertPath(in.down[K_DOWN]);
@@ -55388,6 +55570,10 @@ struct Skater {
         startFlip(f);
         return;
       }
+    if (hero.jetOn) {
+      popOut(3.2f);
+      return;
+    }
     if (in.down[K_OLLIE]) {
       charging = true;
       crouch = std::min(1.f, crouch + DT / .3f);
@@ -55486,6 +55672,7 @@ struct Skater {
     if (manual) f |= SNF_MANUAL;
     if (landT < .02f) f |= SNF_LAND;
     if (brakeT > 0) f |= SNF_BRAKE;
+    if (hero.jetOn) f |= SNF_JET;
     s.flags = f;
   }
 };
@@ -56068,6 +56255,7 @@ struct Player {
     } else {
       if (vy > 0 && W.ray(hero.p + vec3{0, 1.4f, 0}, {0, 1, 0}, .25f) < .25f) vy = 0;
       vy -= 11.6f * dt;
+      if (hero.jetOn) vy = std::min(13.5f, vy + 20.5f * dt);
       p.y = hero.p.y + vy * dt;
       airTop = std::max(airTop, p.y);
       if (p.y <= gy) {
@@ -56113,7 +56301,7 @@ struct Player {
       hero.yaw += clampf(d * (1 - expf(-rate * dt)), -11 * dt, 11 * dt);
       to = yawDir(hero.yaw) * (top * lerp(.25f, 1, smooth(-.3f, .6f, cosf(d))));
     }
-    float k = !ground ? 3.5f : w > .1f ? 22 : 17;
+    float k = !ground ? (hero.jetOn ? 15.f : 3.5f) : w > .1f ? 22 : 17;
     if (slope.y < .72f) k = 5;
     vec3 dv = to - hv;
     float l = len(dv);
@@ -56172,7 +56360,7 @@ struct Player {
     } else
       hero.stamina = std::min(1.f, hero.stamina + dt / 9);
     windedT -= dt;
-    float top = sneaking ? 1.6f : aiming ? 2.3f : sprint ? 7.1f : 4.0f;
+    float top = hero.jetOn ? 13.0f : sneaking ? 1.6f : aiming ? 2.3f : sprint ? 7.1f : 4.0f;
     if (slope.y < .9f) top *= lerp(.55f, 1.f, sat((slope.y - .6f) / .3f));
     actT += dt;
     if (act == A_ROLL) {
@@ -56202,9 +56390,18 @@ struct Player {
       go(A_AIR, 0, .10f);
       snd.play(SX_PUSH, .3f, 0, 1.3f);
     }
+    if (hero.jetOn && ground && act != A_ROLL && act != A_HIT) {
+      vy = std::max(vy, 2.4f);
+      ground = false;
+      airT = 0;
+      airTop = hero.p.y;
+      if (plat >= 0) hv += flat(cars.v[plat].v);
+      plat = -1;
+      go(A_AIR, 0, .10f);
+    }
     if (act == A_AIR) {
       airT += dt;
-      if (!in.down[K_OLLIE] && vy > 2.4f) vy = damp(vy, 2.4f, 10, dt);
+      if (!in.down[K_OLLIE] && !hero.jetOn && vy > 2.4f) vy = damp(vy, 2.4f, 10, dt);
       if (airT > .14f && vy < 3 && (in.down[K_OLLIE] || wl > .1f)) {
         Ledge l;
         vec3 d = wl > .1f ? norm(w) : yawDir(hero.yaw);
@@ -57176,6 +57373,7 @@ struct Player {
     if (in.hit[K_HORN] && c.kind == VK_POLICE) c.siren = !c.siren;
     if (k.horn && in.hit[K_HORN]) gEvents.push(EV_HORN, c.p, 1, c.id, 0);
     k.lean = two ? (in.down[K_MANUAL] || in.down[K_X] ? 1.f : air ? -go_ : 0) : 0;
+    if (two && hero.jetOn && wire <= 0 && !hero.dead) c.v += (c.fwd() * 14.f + vec3{0, 6.5f, 0}) * dt;
     if (in.hit[K_RESET] && len(c.v) < 3 && c.up().y < .7f) {
       vec3 f = flat(c.fwd());
       if (len(f) < .1f) f = {1, 0, 0};
@@ -57477,6 +57675,19 @@ struct Player {
     const Input &k = over ? none : in;
     if (over) {
       ending(dt);
+    }
+    // Jetpack fuel: 15s burn time, 60s continuous recharge (1/60 per second)
+    const bool canJet = !over && (hero.mode == PM_FOOT || (hero.mode == PM_BOARD && sk8.st != SK_BAIL) || hero.mode == PM_BIKE);
+    if (!k.down[K_JET] || hero.jet >= .03f) hero.jetLock = false;
+    hero.jetOn = canJet && k.down[K_JET] && !hero.jetLock && hero.jet > 0.f;
+    if (hero.jetOn) {
+      hero.jet = std::max(0.f, hero.jet - dt / 15.f);
+      if (hero.jet <= 0.f) {
+        hero.jetOn = false;
+        hero.jetLock = true;
+      }
+    } else {
+      hero.jet = std::min(1.f, hero.jet + dt / 60.f);
     }
     if (hero.mode == PM_BOARD) {
       nearVeh = -1;
@@ -57838,6 +58049,7 @@ struct Player {
     bool hide = false;
     if (hide || len(v.eye - s.sk.j[J_HEAD]) < .42f) return;
     drawPerson(b, s.sk, look, 0);
+    drawJetpack(b, s.sk, (s.flags & SNF_JET) != 0);
     drawItem(s.sk, s.item, s.aim);
     if (s.mode != PM_CAR && s.mode != PM_BIKE && s.mode != PM_SWIM) fx.feet(s.sk, len(s.pos - v.eye));
   }
@@ -57873,6 +58085,7 @@ struct Player {
     s.shake = shake;
     if (hero.mode == PM_BOARD) {
       s.flags |= SNF_BOARD;
+      if (hero.jetOn) s.flags |= SNF_JET;
       return;
     }
     s.sk = sk;
@@ -57881,6 +58094,7 @@ struct Player {
     s.up = {0, 1, 0};
     s.heading = hero.yaw;
     s.flags = hero.mode == PM_FOOT && ground ? SNF_GROUND : 0;
+    if (hero.jetOn) s.flags |= SNF_JET;
     if (hero.mode == PM_RAGDOLL && rag.upT < 0) s.flags |= SNF_BAIL;
     s.item = hero.mode == PM_FOOT && act != A_CLIMB && act != A_VAULT && act != A_FENCE ? hero.weapon | (flashT > 0 ? 16 : 0) : 0;
     s.aim = hero.mode == PM_FOOT && gunOut() ? aimDir * aimW : vec3{0, 0, 0};
@@ -69952,9 +70166,9 @@ static const KeySheet &keySheet(int g) {
   static const KeySheet S[GU_N] = {
       {"ON FOOT",
        IC_WALK,
-       {{"W A S D", "Move"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump"}, {"F", "Take a ride"}, {"G", "Skateboard"}, {"J", "Punch"}, {"M", "Map"}},
+       {{"W A S D", "Move"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump"}, {"ALT", "Jetpack"}, {"F", "Take a ride"}, {"G", "Skateboard"}, {"J", "Punch"}, {"M", "Map"}},
        {{"MOVE",
-         {{"W A S D", "Walk"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump, climb, vault"}, {"X", "Crouch, sneak"}, {"MOUSE", "Look around"}, {"V", "Look back"}}},
+         {{"W A S D", "Walk"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump, climb, vault"}, {"ALT", "Jetpack boost"}, {"X", "Crouch, sneak"}, {"MOUSE", "Look around"}, {"V", "Look back"}}},
         {"RIDES, SHOPS", {{"F", "Get in, steal it"}, {"G", "Drop the skateboard"}, {"E", "Buy, answer, go in"}}},
         {"FIGHT",
          {{"J", "Punch, swing, fire"},
@@ -69965,12 +70179,13 @@ static const KeySheet &keySheet(int g) {
         GAME}},
       {"SKATEBOARD",
        IC_BOARD,
-       {{"W", "Push"}, {"A D", "Steer"}, {"SPACE", "Ollie"}, {"J K L", "Flips"}, {"N M", "Grabs"}, {"SHIFT", "Manual"}, {"G", "Step off"}},
+       {{"W", "Push"}, {"A D", "Steer"}, {"SPACE", "Ollie"}, {"ALT", "Jetpack"}, {"J K L", "Flips"}, {"N M", "Grabs"}, {"SHIFT", "Manual"}, {"G", "Step off"}},
        {{"RIDE",
          {{"W", "Push"},
           {"S", "Brake"},
           {"A D", "Steer, spin in the air"},
           {"SPACE", "Hold, let go to ollie"},
+          {"ALT", "Hold: jetpack boost"},
           {"SHIFT", "Hold: manual, W S balance"},
           {"A D", "Balance on a rail"},
           {"E", "Grab a car's bumper"}}},
@@ -70368,6 +70583,7 @@ struct Hud {
     };
     bar(IC_HEART, hpA, 0xff5546, 11.5f, hero.hp < .28f || hurtT < .3f);
     if (hero.armor > .005f) bar(IC_SHIELD, hero.armor, 0x86c8ff, 11.5f, false);
+    if (hero.jet < .999f || hero.jetOn) bar(IC_FLAME, hero.jet, 0xff9a28, 10.5f, hero.jet < .2f && hero.jetOn);
     if (hero.stamina < .97f && !hero.riding()) {
       ink.box(xr - bw, y - 2, bw, 4, 2, C(Ink::NIGHT, .7f));
       ink.box(xr - bw, y - 2, bw * hero.stamina, 4, 2, C(Ink::CAB));
@@ -74096,7 +74312,7 @@ static Game game;
 // ---- what the window needs besides Cocoa, kept apart so that it can be tried without one ----
 #ifdef __APPLE__
 // Everything that can be held down: key codes 0-127, then shift, control and the two mouse buttons.
-enum { SRC_SHIFT = 128, SRC_CTRL, SRC_LEFT, SRC_RIGHT, SRC_N };
+enum { SRC_SHIFT = 128, SRC_CTRL, SRC_ALT, SRC_LEFT, SRC_RIGHT, SRC_N };
 static int mapKey(int code) {
   static const std::pair<int, int> k[] = {
       {13, K_UP},         {126, K_UP},        {1, K_DOWN},       {125, K_DOWN}, {0, K_LEFT},   {123, K_LEFT}, {2, K_RIGHT},  {124, K_RIGHT},
@@ -74104,13 +74320,13 @@ static int mapKey(int code) {
       {46, K_METHOD},     {6, K_REPLAY},      {8, K_CAM},        {15, K_RESET}, {11, K_MUSIC}, {35, K_PAUSE}, {53, K_PAUSE}, {48, K_HELP},
       {3, K_ENTER},       {5, K_BOARD},       {4, K_HORN},       {14, K_ACT},   {12, K_Q},     {7, K_X},      {9, K_V},      {17, K_T},
       {18, K_1},          {19, K_2},          {20, K_3},         {21, K_4},     {23, K_5},     {36, K_OK},    {76, K_OK},    {SRC_SHIFT, K_MANUAL},
-      {SRC_CTRL, K_FIRE}, {SRC_LEFT, K_FIRE}, {SRC_RIGHT, K_AIM}};
+      {SRC_CTRL, K_FIRE}, {SRC_ALT, K_JET},   {SRC_LEFT, K_FIRE}, {SRC_RIGHT, K_AIM}};
   for (auto &q : k)
     if (q.first == code) return q.second;
   return -1;
 }
 #else
-enum { SRC_SHIFT = SDL_NUM_SCANCODES, SRC_CTRL, SRC_LEFT, SRC_RIGHT, SRC_N };
+enum { SRC_SHIFT = SDL_NUM_SCANCODES, SRC_CTRL, SRC_ALT, SRC_LEFT, SRC_RIGHT, SRC_N };
 static int mapKey(int code) {
   switch (code) {
     case SDL_SCANCODE_W:
@@ -74155,6 +74371,7 @@ static int mapKey(int code) {
     case SRC_SHIFT: return K_MANUAL;
     case SRC_CTRL:
     case SRC_LEFT: return K_FIRE;
+    case SRC_ALT: return K_JET;
     case SRC_RIGHT: return K_AIM;
     default: return -1;
   }
@@ -74532,6 +74749,7 @@ struct Window {
     if (ty == 12) {
       held.set(SRC_SHIFT, mods & (1UL << 17), in);
       held.set(SRC_CTRL, mods & (1UL << 18), in);
+      held.set(SRC_ALT, mods & (1UL << 19), in);
       return false;
     }
     const bool move = ty == 5 || ty == 6 || ty == 7 || ty == 27;
@@ -74914,6 +75132,8 @@ struct Window {
             held.set(SRC_SHIFT, (SDL_GetModState() & KMOD_SHIFT) != 0, in);
           } else if (sc == SDL_SCANCODE_LCTRL || sc == SDL_SCANCODE_RCTRL) {
             held.set(SRC_CTRL, (SDL_GetModState() & KMOD_CTRL) != 0, in);
+          } else if (sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT) {
+            held.set(SRC_ALT, (SDL_GetModState() & KMOD_ALT) != 0, in);
           } else if (down) {
             if (!ev.key.repeat && (int)sc < SRC_SHIFT) held.set((int)sc, true, in);
           } else {

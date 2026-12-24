@@ -11,6 +11,7 @@ This is a Linux port (with macOS support preserved) of the game from Bijan Bowen
 
 ### Additions in this fork
 - **Linux support** (Wayland & X11, OpenGL 4.1 Core via SDL2 + libepoxy, Cairo + FreeType2 + Fontconfig rendering, SDL2 audio)
+- **Dual-tank jetpack** (`ALT` to boost on foot, skateboard, BMX, or motorcycle — 15s burn, continuous 60s recharge, procedural rocket audio, nozzle flames/glow, HUD fuel bar, and replay support)
 - **Traffic density slider** in **Options** (0% / OFF to 150%, with live street thinning and save persistence)
 - **NVIDIA GLSL fix** removing dotted white seam artifacts from non-uniform `bump()` derivatives
 
