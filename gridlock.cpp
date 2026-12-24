@@ -34,10 +34,7 @@
 //    replays - pickups - jobs - screens and saved progress - game loop and window
 // ============================================================================
 
-#ifndef __APPLE__
-#error "This build targets macOS (Cocoa + OpenGL + Core Audio through the system frameworks)."
-#endif
-
+#ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -46,11 +43,14 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 #include <OpenGL/gl3ext.h>
-#include <dlfcn.h>
-#include <fcntl.h>
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#else
+#include "linux_compat.h"
+#endif
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <pwd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -825,7 +825,7 @@ const bool hi=false;
 const bool hi=true;
 #endif
 #define ENV(d,r) envAt(d,r,vP.y)
-vec4 out_(vec3 c,float a){ c=min(c,vec3(48.)); return vec4(fogged(c.r+c.g+c.b<150.?c:vec3(0.),vP),a); }      // what leaves the shader: neither a glint near infinity nor a sliver of a triangle with no direction may get into the smaller copies of the picture
+vec4 out_(vec3 c,float a){ c=all(greaterThanEqual(c,vec3(0.)))&&c.r+c.g+c.b<1e9?min(c,vec3(48.)):vec3(0.); return vec4(fogged(c,vP),a); }      // what leaves the shader: neither a glint near infinity nor a sliver of a triangle with no direction may get into the smaller copies of the picture
 float ns(vec2 p){return texture(uNoise,p).r;}
 
 float shadowTap(vec3 t,float c,mat2 R){
@@ -842,7 +842,7 @@ float shadowAt(vec3 p,vec3 n){                     // four cascades, each fading
 }
 vec3 bump(vec3 n,float h,float k){                 // perturb a normal from a scalar height, using screen derivatives
   vec3 dx=dFdx(vP),dy=dFdy(vP); vec3 r1=cross(dy,n),r2=cross(n,dx); float det=dot(dx,r1);
-  vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2); return normalize(abs(det)*n-g*k);
+  vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2); vec3 v=abs(det)*n-g*k; float l2=dot(v,v); return l2>1e-20?v*inversesqrt(l2):n;
 }
 // Repeating line of half width w (in periods) that fades to its average once a period is smaller than a pixel.
 float pline(float x,float w,float f){ f=max(f,1e-4); float d=abs(fract(x-.5)-.5); return mix(clamp((min(d+f*.5,w)-max(d-f*.5,-w))/f,0.,1.),min(2.*w,1.),smoothstep(.35,1.1,f)); }
@@ -1050,7 +1050,7 @@ void main(){
     float m=max(pline(b.y,.075,fb.y),pline(b.x,.028,fb.x)); float v=mix(h21(c),.5,far),v2=mix(h21(c+9.),.5,far);
     alb=desat(alb,.80); vec3 bc=alb*(.70+.52*v)*mix(vec3(1.06,.96,.92),vec3(.92,1.02,1.06),v2); bc*=mix(1.,.55,step(.95,v2)*(1.-far)); vec3 mort=mix(vec3(.21,.195,.18),alb,.25);
     alb=mix(bc,mort,m); float soot=ns(uv*vec2(.35,.035)), blot=ns(uv*.09); alb*=.80+.40*blot; alb*=mix(1.,.80,smoothstep(.48,.78,soot)); alb=mix(alb,alb*vec3(1.12,1.08,1.04)+.012,smoothstep(.62,.8,ns(uv*vec2(.22,.11)+.4))*.6);
-    rough=.92; if(hi&&fb.y<.8) N=bump(N,v*.25*(1.-m)-m,.0032*(1.-far));
+    rough=.92; if(hi) N=bump(N,v*.25*(1.-m)-m,.0032*(1.-far));
   } else if(pane<.996&&stone){                     // cut stone; param = block size
     vec2 bs=fac?vec2(1.6,.85):mix(vec2(.9,.45),vec2(2.4,1.0),par); vec2 b=uv/bs; b.x+=.5*mod(floor(b.y),2.); float fs=smoothstep(.4,1.2,fw/bs.y),j=max(pline(b.x,.007/bs.x,f2.x/bs.x),pline(b.y,.007/bs.y,f2.y/bs.y)); float g=texture(uNoise,uv*1.1).b,l=ns(uv*.13); alb*=(.74+.20*mix(h21(floor(b)),.5,fs))*(.72+.35*l+.18*g); alb*=1.-.45*j; alb*=mix(1.,.83,smoothstep(.5,.8,ns(uv*vec2(.5,.05)+.2))); rough=.85; if(hi) N=bump(N,g*.3*close-j,.003);
   } else if(id==4){                                // apartment glass with a room behind it, set in a modelled frame
@@ -1081,17 +1081,17 @@ void main(){
     }
     a*=1.-.80*ck; a=mix(a,vec3(.020,.020,.022),seal*.88); a*=1.-.36*oil; rough=.94-.20*oil-.14*seal;
     if(id==19){ float w=smoothstep(.26,.50,texture(uNoise,p*.9+.3).r*.6+ns(p*.17)*.55); w*=1.-.85*ck; a=mix(a,desat(alb,.82)*(.55+.30*q+.16*g),mix(w*.90,.72,smoothstep(.05,.3,fg))); rough=.75; }
-    alb=a; if(vP.y<3.&&p.y>-7.) wet=puddle(p); film=pools(p); if(hi&&fg<.05) N=bump(N,g*.55*close*(1.-seal)+l*.3,.0042*(1.-smoothstep(.01,.05,fg)));
+    alb=a; if(vP.y<3.&&p.y>-7.) wet=puddle(p); film=pools(p); if(hi) N=bump(N,g*.55*close*(1.-seal)+l*.3,.0042*(1.-smoothstep(.01,.05,fg)));
   } else if(id==3){                                // sidewalk flags with joints, gum, stains and the odd hairline crack
     vec2 p=vP.xz; vec2 c=p/1.52; float j=max(pline(c.x,.0065,fp.x/1.52),pline(c.y,.0065,fp.y/1.52)),ff=smoothstep(.4,1.1,fg/1.52); vec2 ci=floor(c); float t=mix(h21(ci),.5,ff);
     float g=texture(uNoise,p*1.3).b,l=ns(p*.07),q=ns(p*.31); alb*=(.60+.20*t)*(.68+.36*l+.24*q)*(.84+.32*g)*mix(vec3(1.02,1.,.96),vec3(.96,1.,1.04),mix(h21(ci+2.),.5,ff));
     vec2 gc=p*2.3; vec2 gi=floor(gc); vec2 go=h22(gi); float gz=h21(gi+4.),gum=smoothstep(.30,.75,ns(p*.043+.6))*step(.74,gz)*smoothstep(.02+fg*2.,-.01,length((fract(gc)-.15-.7*go)*vec2(1.,.8+.5*go.x))-.045-.3*(gz-.74)); alb=mix(alb,vec3(.055),gum*.7);
     float ck=texture(uWear,p/9.+h22(ci)).r*step(.78,h21(ci+6.))*(1.-ff); alb*=1.-.7*ck; alb*=1.-.60*j; alb*=1.-.30*smoothstep(.58,.78,ns(p*.11+.3)); alb*=1.-.45*texture(uWear,p/10.).a;
-    wet=puddle(p); film=pools(p)*vec3(1.,.55,1.); rough=.90; if(hi&&fg<.05) N=bump(N,g*.4*close-j,.0035*(1.-smoothstep(.01,.05,fg)));
+    wet=puddle(p); film=pools(p)*vec3(1.,.55,1.); rough=.90; if(hi) N=bump(N,g*.4*close-j,.0035*(1.-smoothstep(.01,.05,fg)));
   } else if(id==15){                               // hexagonal plaza pavers
     vec2 p=vP.xz/.32; const vec2 s=vec2(1.,1.7320508); vec4 hc=floor(vec4(p,p-vec2(.5,1.))/s.xyxy)+.5; vec4 h=vec4(p-hc.xy*s,p-(hc.zw+.5)*s); vec4 z=dot(h.xy,h.xy)<dot(h.zw,h.zw)?vec4(h.xy,hc.xy):vec4(h.zw,hc.zw+.5);
     vec2 a=abs(z.xy); float d=.5-max(dot(a,s*.5),a.x); float k=fg/.32; float j=mix(clamp((.034-d)/max(k,.02)+.5,0.,1.),.13,smoothstep(.12,.45,k)); float fd=1.-smoothstep(.2,.7,k),l=ns(vP.xz*.06),g=texture(uNoise,vP.xz*1.4).b,q=ns(vP.xz*.27+.1),t=mix(.5,h21(z.zw),fd);
-    alb*=(.70+.30*t)*(.66+.42*l+.16*q)*(.84+.32*g)*mix(vec3(1.05,.98,.93),vec3(.95,1.,1.05),mix(.5,h21(z.zw+7.),fd)); alb*=1.-.52*j; alb*=1.-.35*smoothstep(.60,.78,ns(vP.xz*.10+.5)); alb*=1.-.4*texture(uWear,vP.xz/11.).a; wet=puddle(vP.xz); rough=.88; if(hi&&k<.5) N=bump(N,g*.35*close-j,.0045*fd);
+    alb*=(.70+.30*t)*(.66+.42*l+.16*q)*(.84+.32*g)*mix(vec3(1.05,.98,.93),vec3(.95,1.,1.05),mix(.5,h21(z.zw+7.),fd)); alb*=1.-.52*j; alb*=1.-.35*smoothstep(.60,.78,ns(vP.xz*.10+.5)); alb*=1.-.4*texture(uWear,vP.xz/11.).a; wet=puddle(vP.xz); rough=.88; if(hi) N=bump(N,g*.35*close-j,.0045*fd);
     film=pools(vP.xz)*vec3(1.,.55,1.);
   }
 #endif
@@ -42324,7 +42324,12 @@ struct Mixer {
   Radio radio;
   std::atomic<bool> music{true};
   std::atomic<int> station{0};
+#ifdef __APPLE__
   AudioUnit unit = nullptr;
+#else
+  SDL_AudioDeviceID audioDev = 0;
+  std::vector<float> mixL, mixR;
+#endif
   std::vector<Wave> bank[SX_N];
   std::atomic<bool> up[SX_N] = {}, songUp{false}, talkUp{false};
   Wave song, babble[4];
@@ -43353,9 +43358,14 @@ struct Audio : Mixer {
     crew.clear();
   }
   void render(float *L, float *Rr, int n) {
+#ifdef __APPLE__
     while (!unit && !settled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#else
+    while (!audioDev && !settled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
     Mixer::render(L, Rr, n);
   }  // offline: waits for the sounds to be made
+#ifdef __APPLE__
   static OSStatus cb(void *self, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32 n, AudioBufferList *io) {
     if (io->mNumberBuffers < 2) {
       for (UInt32 i = 0; i < io->mNumberBuffers; i++) memset(io->mBuffers[i].mData, 0, io->mBuffers[i].mDataByteSize);
@@ -43398,6 +43408,49 @@ struct Audio : Mixer {
     join();
     radio.stop();
   }
+#else
+  static void sdlCb(void *userdata, Uint8 *stream, int len) {
+    auto *self = static_cast<Audio *>(userdata);
+    float *out = reinterpret_cast<float *>(stream);
+    int frames = len / (int)(sizeof(float) * 2);
+    int done = 0;
+    while (done < frames) {
+      int chunk = std::min(frames - done, (int)self->mixL.size());
+      self->Mixer::render(self->mixL.data(), self->mixR.data(), chunk);
+      for (int i = 0; i < chunk; i++) {
+        out[(done + i) * 2] = self->mixL[i];
+        out[(done + i) * 2 + 1] = self->mixR[i];
+      }
+      done += chunk;
+    }
+  }
+  void start() {
+    prepare();
+    radio.start((double)(time(nullptr) % 90000));
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
+    SDL_AudioSpec want{}, have{};
+    want.freq = (int)SR;
+    want.format = AUDIO_F32SYS;
+    want.channels = 2;
+    want.samples = 512;
+    want.callback = sdlCb;
+    want.userdata = this;
+    mixL.assign(4096, 0.f);
+    mixR.assign(4096, 0.f);
+    audioDev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (!audioDev) return;
+    SDL_PauseAudioDevice(audioDev, 0);
+  }
+  void stop() {
+    if (audioDev) {
+      SDL_CloseAudioDevice(audioDev);
+      audioDev = 0;
+    }
+    job = SX_N + 3;
+    join();
+    radio.stop();
+  }
+#endif
   ~Audio() { stop(); }
 };
 static Audio snd;
@@ -53594,7 +53647,7 @@ struct Traffic {
   long tick = 0;
   uint32_t tickets = 0;
   vec3 last{1e6f, 0, 0}, mid{1e6f, 0, 0}, spotMid{1e6f, 0, 0};
-  float actT = 0, jam = 0, hum = 0, hornAt = 0, clock_ = 0, ease = 1;
+  float actT = 0, jam = 0, hum = 0, hornAt = 0, clock_ = 0, ease = 1, userScale = 1;
   bool ready = false;
   int kerb = 0;  // ease: share of the usual traffic, set by a running job every tick. clock_: the time the drivers live in; behind gTime while the streets are
                  // being filled. kerb: parked cars close enough to want a slot
@@ -53604,6 +53657,7 @@ struct Traffic {
   std::vector<int> cand;
 
   void init();
+  void setDensity(float scale);
   void step(float dt, vec3 c);
   void drawSignals(MB &b, vec3 eye);
   void gather(const Snap &s, const View &v);  // gather fills `extra` for the renderer
@@ -63111,7 +63165,24 @@ inline float Traffic::density(int id) const {
   if (q.kind == RK_STREET) k *= stHW(33) < q.hw ? .85f : ds == DS_HELLS || ds == DS_TURTLE ? .55f : .72f;
   if (q.kind == RK_BROADWAY) k *= 1.05f;
   if (l.spd > 16) k = std::min(k, 3.4f);
-  return k * day * .01f * geo[id].ease;
+  return k * day * .01f * geo[id].ease * userScale;
+}
+inline void Traffic::setDensity(float scale) {
+  scale = clampf(scale, 0.f, 1.5f);
+  const float prev = userScale;
+  userScale = scale;
+  actT = 0;
+  mid = {1e6f, 0, 0};
+  if (!ready) return;
+  if (scale < prev) {
+    const float keep = prev > 1e-4f ? scale / prev : 0.f;
+    for (auto &a : ag) {
+      if (!a.on || a.st != T_DRIVE) continue;
+      if (a.car >= 0 && (a.car == hero.veh || cars.v[a.car].mission || cars.v[a.car].stolen)) continue;
+      if (scale <= 0.001f || r.f() > keep) drop(a);
+    }
+    sort();
+  }
 }
 inline int Traffic::kindFor(int id) {
   const Lane &l = gMap.lane[id];
@@ -63340,7 +63411,7 @@ inline void Traffic::refill(vec3 c) {
   const float few = ease * (1 - .6f * sat(jam * 8 - .1f)) * (hero.heat > 2 ? .38f : hero.heat > 1 ? .55f : 1.f), soon = 1 + 2.5f * sat(jam * 8 - .1f);
   float all = 0;
   for (auto &q : act) all += q.want * gMap.lane[q.lane].len;
-  all = (all * 1.2f + 60) * few;
+  all = (all * 1.2f + 60 * userScale) * few;
   for (int k = 0; k < 4 && ord.size() < all; k++) {
     const Act &q = act[r.i((int)act.size())];
     const float L = gMap.lane[q.lane].len, n = (float)(hi[q.lane] - lo[q.lane]);
@@ -72281,7 +72352,7 @@ struct SaveData {
   double secs = 0, way[4] = {};
   bool gone = false, asked = false, pinned = false;  // gone: the Vesper at the barricade has been taken; asked: Murray has rung about his cars
   bool music = true, shake = true, invert = false, mute = false;
-  int gain = 2, sky = 0, view[2] = {};  // the options, which outlive a game. mute: car radios stay off; view: the cameras
+  int gain = 2, sky = 0, trafficPct = 100, view[2] = {};  // the options, which outlive a game. mute: car radios stay off; view: the cameras
   bool begun() const { return jobs || secs >= 1; }
   // Every line of the file: written, read and compared through this one list, what matters most first.
   template <class V>
@@ -72327,6 +72398,7 @@ struct SaveData {
     v.num("invert", invert, 0, 1);
     v.num("mouse", gain, 0, 4);
     v.num("weather", sky, 0, 3);
+    v.num("traffic", trafficPct, 0, 150);
     v.num("radio_off", mute, 0, 1);
     v.row("camera", view, 2, 0, 2);
   }
@@ -72441,12 +72513,23 @@ struct Saves {
   }  // result: 1 written, 2 not
 
   static std::string folder() {
+#ifdef __APPLE__
     const char *h = getenv("HOME");
     if (!h || *h != '/') {
       const passwd *w = getpwuid(getuid());
       h = w ? w->pw_dir : nullptr;
     }
     return h && *h == '/' ? std::string(h) + "/Library/Application Support/GRIDLOCK 02" : "";
+#else
+    const char *xdg = getenv("XDG_DATA_HOME");
+    if (xdg && *xdg == '/') return std::string(xdg) + "/GRIDLOCK 02";
+    const char *h = getenv("HOME");
+    if (!h || *h != '/') {
+      const passwd *w = getpwuid(getuid());
+      h = w ? w->pw_dir : nullptr;
+    }
+    return h && *h == '/' ? std::string(h) + "/.local/share/GRIDLOCK 02" : "";
+#endif
   }
   static std::string text(SaveData d) {
     SaveOut o;
@@ -72700,10 +72783,10 @@ struct Front {
   bool quit = false, title = true, direct = false, asked = false;
   Tally tally;  // asked: QUIT in the middle of a game wants a second press. direct: the map was opened from the game and closes back into it
   bool shake = true, invert = false;
-  int gain = 2, sky = 0;
+  int gain = 2, sky = 0, trafficPct = 100;
   float startHour = 17.1f;  // options
   vec2 mouse{-1, -1};
-  bool moved = false, press = false, click = false;
+  bool moved = false, press = false, click = false, dragging = false;
   float wheel = 0;  // from the window, in canvas units
   static float gainOf(int i) {
     static const float g[] = {.5f, .75f, 1, 1.4f, 2};
@@ -72806,9 +72889,13 @@ struct Front {
       case 5:
         sky = (sky + d + 4) % 4;
         break;
+      case 6:
+        trafficPct = std::max(0, std::min(150, trafficPct + d * 10));
+        traffic.setDensity(trafficPct / 100.f);
+        break;
     }
   }
-  static const int OPT_N = 6;
+  static const int OPT_N = 7;
   std::string optValue(int i) const {
     static const char *D[] = {"DAWN", "MORNING", "NOON", "AFTERNOON", "GOLDEN HOUR", "NIGHT", "MIDNIGHT"}, *S[] = {"AS IT COMES", "CLEAR", "RAIN", "FOG"},
                       *G[] = {"SLOW", "EASY", "NORMAL", "QUICK", "FAST"};
@@ -72817,7 +72904,8 @@ struct Front {
            : i == 2 ? invert ? "ON" : "OFF"
            : i == 3 ? G[gain]
            : i == 4 ? D[dayPart(title ? startHour : gEnv.hour)]
-                    : S[sky];
+           : i == 5 ? S[sky]
+                    : (trafficPct ? fmt("%d%%", trafficPct) : std::string("OFF"));
   }
 
   // ---- handling. Returns what the game should do ----
@@ -72970,19 +73058,42 @@ struct Front {
       }
     }
     if (page == OPTIONS) {
+      if (!press) dragging = false;
       if (dy) {
         opt = (opt + dy + OPT_N) % OPT_N;
         tick_();
       }
-      if (mv && at >= 200 && at < 200 + OPT_N) opt = at - 200;
-      if (dx)
+      if (mv && !dragging && at >= 200 && at < 200 + OPT_N) opt = at - 200;
+      if (press && !dragging && at == 206 && sliderW > 1 && mouse.x >= sliderX - 12 && mouse.x <= sliderX + sliderW + 12) {
+        dragging = true;
+        opt = 6;
+      }
+      if (dragging && press && sliderW > 1) {
+        int pct = std::max(0, std::min(150, (int)lrintf(sat((mouse.x - sliderX) / sliderW) * 30.f) * 5));
+        if (pct != trafficPct) {
+          tick_(pct > trafficPct ? 1.8f : 1.5f);
+          trafficPct = pct;
+          traffic.setDensity(trafficPct / 100.f);
+        }
+      } else if (dx)
         option(opt, dx);
       else if (ok)
-        option(opt, 1);
+        option(opt, opt == 6 ? (trafficPct >= 150 ? -15 : 1) : 1);
       else if (ck && at >= 200 && at < 200 + OPT_N) {
         opt = at - 200;
-        option(opt, mouse.x < valueX ? -1 : 1);
+        if (opt == 6 && sliderW > 1 && mouse.x >= sliderX - 12 && mouse.x <= sliderX + sliderW + 12) {
+          int pct = std::max(0, std::min(150, (int)lrintf(sat((mouse.x - sliderX) / sliderW) * 30.f) * 5));
+          if (pct != trafficPct) {
+            tick_(pct > trafficPct ? 1.8f : 1.5f);
+            trafficPct = pct;
+            traffic.setDensity(trafficPct / 100.f);
+          }
+        } else {
+          option(opt, mouse.x < valueX ? -1 : 1);
+        }
       }
+    } else {
+      dragging = false;
     }
     if (esc || (ck && at == 99) || (page != OPTIONS && ok)) {
       go(HOME);
@@ -72990,7 +73101,7 @@ struct Front {
     }
     return NOTHING;
   }
-  float valueX = 0;
+  float valueX = 0, sliderX = 0, sliderW = 0;
 
   // ---- how it looks ----
   static vec4 C(unsigned h, float a = 1) { return Ink::C(h, a); }
@@ -73071,7 +73182,7 @@ struct Front {
       ink.side(0, 0, W_ * .75f, H, C(Ink::NIGHT, .72f), C(Ink::NIGHT, 0));
     }
     const float bx = 392, bw = std::min(W_ - bx - 44, 900.f), by = title ? 262 : 160,
-                bh = std::min(H - by - 74, page == OPTIONS ? 98 + OPT_N * 48 - 14.f
+                bh = std::min(H - by - 74, page == OPTIONS ? 92 + OPT_N * 42 - 8.f
                                            : page == STATS ? 404.f
                                                            : 999.f);
     if (title) {
@@ -73132,22 +73243,33 @@ struct Front {
     Hud::list(tab, x + 26, y + 84, w - 50, h - 92, z);
   }
   void options(float x, float y, float w) {
-    static const char *N[OPT_N] = {"Music", "Camera shake", "Invert look", "Mouse speed", "Time of day", "Weather"};
-    static const int I[OPT_N] = {IC_RADIO, IC_TAPE, IC_CHEV, IC_ARROW, IC_SUN, IC_RAIN};
+    static const char *N[OPT_N] = {"Music", "Camera shake", "Invert look", "Mouse speed", "Time of day", "Weather", "Traffic"};
+    static const int I[OPT_N] = {IC_RADIO, IC_TAPE, IC_CHEV, IC_ARROW, IC_SUN, IC_RAIN, IC_CAR};
     ink.text(FN_STEN, 25, x + 28, y + 32, C(Ink::CAB), "HOW YOU LIKE IT");
     ink.checkRow(x + 22, y + 56, w - 44, 3.6f, .85f);
     const float vw = 236, vx = x + w - vw - 30;
     valueX = vx + vw * .5f;
+    sliderX = vx + 8;
+    sliderW = vw - 70;
     for (int i = 0; i < OPT_N; i++) {
-      float yy = y + 98 + i * 48;
+      float yy = y + 92 + i * 42;
       bool on = i == opt;
-      if (on) ink.box(x + 18, yy - 21, w - 36, 42, 8, C(0x34313b));
-      ink.icon(I[i], x + 46, yy, 23, C(on ? Ink::CAB : Ink::PAPER));
-      ink.text(FN_BODY, 21, x + 74, yy, C(Ink::PAPER), N[i]);
-      ink.box(vx, yy - 15, vw, 30, 6, C(on ? Ink::CAB : 0x24222a));
-      ink.text(FN_CAPS, 17, vx + vw * .5f, yy + .5f, C(on ? Ink::NIGHT : Ink::PAPER), optValue(i), 0);
-      for (float s : {-1.f, 1.f}) ink.icon(IC_CHEV, vx + vw * .5f + s * (vw * .5f - 15), yy, 12, C(on ? Ink::NIGHT : Ink::DUST), Ink::Fx(), s * PI / 2);
-      spots.push_back({x + 18, yy - 23, w - 36, 46, 200 + i});
+      if (on) ink.box(x + 18, yy - 18, w - 36, 36, 8, C(0x34313b));
+      ink.icon(I[i], x + 46, yy, 22, C(on ? Ink::CAB : Ink::PAPER));
+      ink.text(FN_BODY, 20, x + 74, yy, C(Ink::PAPER), N[i]);
+      if (i == 6) {
+        float frac = sat(trafficPct / 150.f);
+        ink.box(sliderX, yy - 5, sliderW, 10, 5, C(0x1b1920));
+        if (frac > 0) ink.box(sliderX, yy - 5, std::max(10.f, sliderW * frac), 10, 5, C(on ? Ink::CAB : Ink::PAPER, on ? 1.f : .72f));
+        float kx = sliderX + sliderW * frac;
+        ink.box(kx - 7, yy - 10, 14, 20, 5, C(on ? 0xffffff : Ink::CAB));
+        ink.text(FN_CAPS, 16, vx + vw - 26, yy + .5f, C(on ? Ink::CAB : Ink::PAPER), optValue(i), 0);
+      } else {
+        ink.box(vx, yy - 14, vw, 28, 6, C(on ? Ink::CAB : 0x24222a));
+        ink.text(FN_CAPS, 16.5f, vx + vw * .5f, yy + .5f, C(on ? Ink::NIGHT : Ink::PAPER), optValue(i), 0);
+        for (float s : {-1.f, 1.f}) ink.icon(IC_CHEV, vx + vw * .5f + s * (vw * .5f - 15), yy, 11.5f, C(on ? Ink::NIGHT : Ink::DUST), Ink::Fx(), s * PI / 2);
+      }
+      spots.push_back({x + 18, yy - 20, w - 36, 40, 200 + i});
     }
   }
   static std::string miles(double m) { return m * 6.2137e-4 < 10 ? fmt("%.2f mi", m * 6.2137e-4) : fmt("%.1f mi", m * 6.2137e-4); }
@@ -73347,6 +73469,7 @@ void Saves::keep(SaveData &d) const {
   d.invert = front.invert;
   d.gain = front.gain;
   d.sky = front.sky;
+  d.trafficPct = front.trafficPct;
   d.mute = ears.mute;
   d.view[0] = cam.mode;
   d.view[1] = mcam.mode;
@@ -73358,6 +73481,8 @@ void Saves::options() const {
   front.invert = d.invert;
   front.gain = d.gain;
   front.sky = d.sky;
+  front.trafficPct = d.trafficPct;
+  traffic.setDensity(d.trafficPct / 100.f);
   ears.mute = d.mute;
   cam.mode = d.view[0];
   mcam.mode = d.view[1];
@@ -73969,6 +74094,7 @@ struct Game {
 static Game game;
 
 // ---- what the window needs besides Cocoa, kept apart so that it can be tried without one ----
+#ifdef __APPLE__
 // Everything that can be held down: key codes 0-127, then shift, control and the two mouse buttons.
 enum { SRC_SHIFT = 128, SRC_CTRL, SRC_LEFT, SRC_RIGHT, SRC_N };
 static int mapKey(int code) {
@@ -73983,6 +74109,57 @@ static int mapKey(int code) {
     if (q.first == code) return q.second;
   return -1;
 }
+#else
+enum { SRC_SHIFT = SDL_NUM_SCANCODES, SRC_CTRL, SRC_LEFT, SRC_RIGHT, SRC_N };
+static int mapKey(int code) {
+  switch (code) {
+    case SDL_SCANCODE_W:
+    case SDL_SCANCODE_UP: return K_UP;
+    case SDL_SCANCODE_S:
+    case SDL_SCANCODE_DOWN: return K_DOWN;
+    case SDL_SCANCODE_A:
+    case SDL_SCANCODE_LEFT: return K_LEFT;
+    case SDL_SCANCODE_D:
+    case SDL_SCANCODE_RIGHT: return K_RIGHT;
+    case SDL_SCANCODE_SPACE: return K_OLLIE;
+    case SDL_SCANCODE_J: return K_KICK;
+    case SDL_SCANCODE_K: return K_HEEL;
+    case SDL_SCANCODE_L: return K_SHOVE;
+    case SDL_SCANCODE_U: return K_TRE;
+    case SDL_SCANCODE_I: return K_HARD;
+    case SDL_SCANCODE_O: return K_IMP;
+    case SDL_SCANCODE_N: return K_INDY;
+    case SDL_SCANCODE_M: return K_METHOD;
+    case SDL_SCANCODE_Z: return K_REPLAY;
+    case SDL_SCANCODE_C: return K_CAM;
+    case SDL_SCANCODE_R: return K_RESET;
+    case SDL_SCANCODE_B: return K_MUSIC;
+    case SDL_SCANCODE_P:
+    case SDL_SCANCODE_ESCAPE: return K_PAUSE;
+    case SDL_SCANCODE_TAB: return K_HELP;
+    case SDL_SCANCODE_F: return K_ENTER;
+    case SDL_SCANCODE_G: return K_BOARD;
+    case SDL_SCANCODE_H: return K_HORN;
+    case SDL_SCANCODE_E: return K_ACT;
+    case SDL_SCANCODE_Q: return K_Q;
+    case SDL_SCANCODE_X: return K_X;
+    case SDL_SCANCODE_V: return K_V;
+    case SDL_SCANCODE_T: return K_T;
+    case SDL_SCANCODE_1: return K_1;
+    case SDL_SCANCODE_2: return K_2;
+    case SDL_SCANCODE_3: return K_3;
+    case SDL_SCANCODE_4: return K_4;
+    case SDL_SCANCODE_5: return K_5;
+    case SDL_SCANCODE_RETURN:
+    case SDL_SCANCODE_KP_ENTER: return K_OK;
+    case SRC_SHIFT: return K_MANUAL;
+    case SRC_CTRL:
+    case SRC_LEFT: return K_FIRE;
+    case SRC_RIGHT: return K_AIM;
+    default: return -1;
+  }
+}
+#endif
 struct Held {
   bool on[SRC_N] = {};
   // An action stays down as long as one of its sources is: letting go of the mouse does not stop the fire that CTRL holds.
@@ -74087,6 +74264,7 @@ struct Pacer {
 };
 
 #ifndef GAME_TEST
+#ifdef __APPLE__
 // ---- Cocoa, spoken through the Objective-C runtime --------------------------
 template <class Ret, class... A>
 static Ret msg(id o, const char *s, A... a) {
@@ -74534,4 +74712,374 @@ int main() {
   msg<void>(pool, "drain");
   return 0;
 }
-#endif
+#else
+// ---- Linux window, OpenGL 4.1 Core context, and input via SDL2 --------------
+static double now() {
+  using Clock = std::chrono::steady_clock;
+  static const auto t0 = Clock::now();
+  return std::chrono::duration<double>(Clock::now() - t0).count();
+}
+
+struct Window {
+  SDL_Window *win = nullptr;
+  SDL_GLContext ctx = nullptr;
+  Held held;
+  Pacer pace;
+  bool quit = false, ready = false, fresh = true, grabbed = false, busy = false, menus = true;
+  bool focused = true, visible = true;
+  int pw = 1, ph = 1, winW = 1280, winH = 720;
+  float scale = 1;
+  double hidden = 0, touched = 0;
+
+  void grab(bool on) {
+    if (on == grabbed) return;
+    grabbed = on;
+    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+  }
+  bool full() const { return win && (SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0; }
+  void toggleFull() {
+    if (!win) return;
+    SDL_SetWindowFullscreen(win, full() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    fresh = true;
+  }
+  bool seen() const { return visible && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED); }
+  bool active() const { return focused; }
+  bool inside(int x, int y, int edge) const { return x >= edge && y >= edge && x < winW - edge && y < winH - edge; }
+
+  void away() {
+    held.none(game.in);
+    front.press = false;
+    grab(false);
+    if (ready && game.mode == Game::PLAY) {
+      game.mode = Game::PAUSE;
+      front.openPause();
+    }
+  }
+
+  void leave() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    saves.quit();
+    grab(false);
+    if (win) SDL_HideWindow(win);
+    snd.stop();
+    W.shut();
+    if (ctx) {
+      SDL_GL_DeleteContext(ctx);
+      ctx = nullptr;
+    }
+    if (win) {
+      SDL_DestroyWindow(win);
+      win = nullptr;
+    }
+    SDL_Quit();
+  }
+
+  void open() {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
+      fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+      exit(1);
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+
+    SDL_Rect scr{0, 0, 1280, 800};
+    SDL_GetDisplayUsableBounds(0, &scr);
+    double w = std::min(1440.0, scr.w * .92), h = std::min(w * .5625, scr.h * .9);
+    w = h / .5625;
+    winW = std::max(640, (int)w);
+    winH = std::max(360, (int)h);
+
+    win = SDL_CreateWindow("Gridlock '02", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, winW, winH,
+                           SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN);
+    if (!win) {
+      fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+      exit(1);
+    }
+    SDL_SetWindowMinimumSize(win, 640, 360);
+    ctx = SDL_GL_CreateContext(win);
+    if (!ctx) {
+      fprintf(stderr, "OpenGL 4.1 Core context is not available: %s\n", SDL_GetError());
+      exit(1);
+    }
+    SDL_GL_MakeCurrent(win, ctx);
+    SDL_GL_SetSwapInterval(1);
+    icon();
+    labels();
+    touched = now();
+  }
+
+  static void labels() {
+    for (int i = 0; i < 26; i++) {
+      ink.label[i] = (char)('A' + i);
+      SDL_Keycode kc = SDL_GetKeyFromScancode((SDL_Scancode)(SDL_SCANCODE_A + i));
+      if (kc > 32 && kc < 127) ink.label[i] = (char)toupper((int)kc);
+    }
+  }
+
+  void icon() {
+    const int N = 256;
+    std::vector<uint8_t> px((size_t)N * N * 4, 0);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef g = CGBitmapContextCreate(px.data(), N, N, 8, N * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!g) return;
+    CGContextScaleCTM(g, N / 512.0, N / 512.0);
+    Paint p{g, 512.f, 512.f};
+    const CGRect r = CGRectMake(50, 50, 412, 412);
+    CGPathRef edge = CGPathCreateWithRoundedRect(r, 92, 92, nullptr);
+    p.col(rgb(0xfbb51c));
+    CGContextAddPath(g, edge);
+    CGContextFillPath(g);
+    CGContextAddPath(g, edge);
+    CGContextClip(g);
+    for (int i = 0; i < 18; i++)
+      for (int j = 0; j < 2; j++) p.fill((i + j) % 2 ? 0xf7f0de : 0x14131a, 50 + i * 23.f, 92 + j * 23.f, 23.5f, 23.5f);
+    p.text("GRID", F_IMPACT, 196, 256, 366, 0x14131a, 344);
+    p.text("LOCK", F_IMPACT, 196, 256, 218, 0x14131a, 344);
+    p.disc(0xe5361f, 386, 122, 84, 76);
+    p.text("'02", F_MARK, 134, 382, 124, 0xffffff, 136, 0, 0x14131a, 13, .12f);
+    CGContextRelease(g);
+    CGPathRelease(edge);
+    for (size_t i = 0; i < px.size(); i += 4) {
+      int a = px[i + 3];
+      if (a && a < 255)
+        for (int c = 0; c < 3; c++) px[i + c] = (uint8_t)std::min(255, px[i + c] * 255 / a);
+    }
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(px.data(), N, N, 32, N * 4, SDL_PIXELFORMAT_RGBA32);
+    if (s) {
+      SDL_SetWindowIcon(win, s);
+      SDL_FreeSurface(s);
+    }
+  }
+
+  void pump() {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      switch (ev.type) {
+        case SDL_QUIT:
+          quit = true;
+          break;
+        case SDL_WINDOWEVENT:
+          switch (ev.window.event) {
+            case SDL_WINDOWEVENT_CLOSE:
+              quit = true;
+              break;
+            case SDL_WINDOWEVENT_RESIZED:
+            case SDL_WINDOWEVENT_SIZE_CHANGED:
+            case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+            case SDL_WINDOWEVENT_RESTORED:
+              fresh = true;
+              visible = true;
+              break;
+            case SDL_WINDOWEVENT_HIDDEN:
+            case SDL_WINDOWEVENT_MINIMIZED:
+              visible = false;
+              break;
+            case SDL_WINDOWEVENT_SHOWN:
+            case SDL_WINDOWEVENT_EXPOSED:
+              visible = true;
+              break;
+            case SDL_WINDOWEVENT_FOCUS_GAINED:
+              focused = true;
+              break;
+            case SDL_WINDOWEVENT_FOCUS_LOST:
+              focused = false;
+              away();
+              break;
+          }
+          break;
+        case SDL_KEYDOWN:
+        case SDL_KEYUP: {
+          touched = now();
+          bool down = ev.type == SDL_KEYDOWN;
+          SDL_Scancode sc = ev.key.keysym.scancode;
+          Uint16 mod = ev.key.keysym.mod;
+          if (down && !ev.key.repeat) {
+            if (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && (mod & KMOD_ALT)) || (sc == SDL_SCANCODE_F && (mod & KMOD_GUI))) {
+              toggleFull();
+              break;
+            }
+          }
+          if (!ready) break;
+          Input &in = game.in;
+          if (sc == SDL_SCANCODE_LSHIFT || sc == SDL_SCANCODE_RSHIFT) {
+            held.set(SRC_SHIFT, (SDL_GetModState() & KMOD_SHIFT) != 0, in);
+          } else if (sc == SDL_SCANCODE_LCTRL || sc == SDL_SCANCODE_RCTRL) {
+            held.set(SRC_CTRL, (SDL_GetModState() & KMOD_CTRL) != 0, in);
+          } else if (down) {
+            if (!ev.key.repeat && (int)sc < SRC_SHIFT) held.set((int)sc, true, in);
+          } else {
+            if ((int)sc < SRC_SHIFT) held.set((int)sc, false, in);
+          }
+          break;
+        }
+        case SDL_MOUSEMOTION: {
+          touched = now();
+          if (!ready) break;
+          if (grabbed) {
+            game.in.mx += (float)ev.motion.xrel;
+            game.in.my += (float)ev.motion.yrel;
+          } else if (game.mode == Game::TITLE || game.mode == Game::PAUSE) {
+            front.point((float)ev.motion.x / std::max(1, winW), (float)ev.motion.y / std::max(1, winH));
+          }
+          break;
+        }
+        case SDL_MOUSEWHEEL: {
+          touched = now();
+          if (!ready) break;
+          if (game.mode == Game::TITLE || game.mode == Game::PAUSE) {
+            front.wheel += ev.wheel.preciseY * 2.0f;
+          }
+          break;
+        }
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP: {
+          touched = now();
+          if (!ready) break;
+          bool down = ev.type == SDL_MOUSEBUTTONDOWN;
+          int btn = ev.button.button;
+          if (!down) {
+            if (btn == SDL_BUTTON_LEFT) held.set(SRC_LEFT, false, game.in);
+            if (btn == SDL_BUTTON_RIGHT) held.set(SRC_RIGHT, false, game.in);
+          }
+          if (game.mode == Game::TITLE || game.mode == Game::PAUSE) {
+            front.point((float)ev.button.x / std::max(1, winW), (float)ev.button.y / std::max(1, winH));
+            if (btn == SDL_BUTTON_LEFT) {
+              if (down)
+                front.press = inside(ev.button.x, ev.button.y, 0);
+              else {
+                front.click = front.press;
+                front.press = false;
+              }
+            }
+          } else {
+            if (down && btn == SDL_BUTTON_LEFT) {
+              if (!grabbed) {
+                if (game.mode == Game::PLAY && inside(ev.button.x, ev.button.y, full() ? 0 : 6)) grab(true);
+              } else {
+                held.set(SRC_LEFT, true, game.in);
+              }
+            } else if (down && btn == SDL_BUTTON_RIGHT && grabbed) {
+              held.set(SRC_RIGHT, true, game.in);
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  void place() {
+    int dw = 1, dh = 1;
+    SDL_GetWindowSize(win, &winW, &winH);
+    SDL_GL_GetDrawableSize(win, &dw, &dh);
+    dw = std::max(1, dw);
+    dh = std::max(1, dh);
+    if (!fresh && dw == pw && dh == ph) return;
+    fresh = false;
+    pw = dw;
+    ph = dh;
+    scale = std::min(1.f, 1700.f / pw);
+    double hz = 60.0;
+    int disp = SDL_GetWindowDisplayIndex(win);
+    SDL_DisplayMode dm{};
+    if (disp >= 0 && SDL_GetCurrentDisplayMode(disp, &dm) == 0 && dm.refresh_rate >= 24) hz = dm.refresh_rate;
+    pace.screen(hz);
+    R.budget = (float)std::min(13.5, 1000 / pace.hz * (pace.hz > 90 ? 1.62 : .82));
+  }
+
+  void show() {
+    double t = now();
+    const double due = t + pace.wait(t);
+    if (due > t) {
+      glFlush();
+      if (t = now(); t < due) usleep((useconds_t)((due - t) * 1e6));
+      t = now();
+    }
+    SDL_GL_SwapWindow(win);
+    pace.shown(t, now());
+  }
+
+  void picture() {
+    if (busy) return;
+    busy = true;
+    const double t0 = now();
+    const float dt = pace.step(t0);
+    place();
+    game.frame(dt, 0, pw, ph, scale * R.scale);
+    pace.cost(std::max((float)(now() - t0) * 1000, R.gpuMs));
+    show();
+    busy = false;
+  }
+
+  void loading(float k) {
+    pump();
+    place();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    front.loading(k, 0, pw, ph);
+    SDL_GL_SwapWindow(win);
+    if (quit) {
+      leave();
+      exit(0);
+    }
+  }
+
+  void run() {
+    open();
+    saves.open(Saves::folder());
+    game.init([this](float k) { loading(k); });
+    game.warm(0, pw, ph, scale, [this](float k) { loading(.95f + .05f * k); });
+    game.in = Input();
+    held.none(game.in);
+    ready = true;
+    picture();
+    snd.start();
+    while (!quit && !front.quit) {
+      pump();
+      const bool m0 = menus;
+      menus = game.mode == Game::TITLE || game.mode == Game::PAUSE;
+      if (menus)
+        grab(false);
+      else if (m0) {
+        front.press = false;
+        int mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        if (active() && inside(mx, my, 0)) grab(true);
+      }
+      if (menus != m0) labels();
+      const bool here = active(), see = seen();
+      ears.away = !here || (hidden > 0 && now() - hidden > 1);
+      if (!here) away();
+      R.dozing = !see || !here || (game.mode == Game::PAUSE && now() - touched > 15);
+      if (see) {
+        hidden = 0;
+        if (R.dozing) usleep(40000);
+        picture();
+      } else {
+        const double t = now();
+        if (hidden == 0) hidden = t;
+        if (t - hidden > 1) away();
+        usleep(50000);
+        static int n = 0;
+        if (++n % 10 == 0) picture();
+      }
+    }
+    leave();
+  }
+};
+static Window window;
+
+int main() {
+  window.run();
+  return 0;
+}
+#endif  // __APPLE__
+#endif  // !GAME_TEST

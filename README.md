@@ -1,4 +1,4 @@
-# GRIDLOCK '02
+# GRIDLOCK '02 (Linux & macOS)
 
 New York City, fall 2002. Skate through Hell’s Kitchen, take a cab through Midtown, or cross the bridge into New Jersey. There are twelve jobs to play through and a whole city to explore between them.
 
@@ -7,7 +7,29 @@ New York City, fall 2002. Skate through Hell’s Kitchen, take a cab through Mid
   <a href="midtown.jpg"><img src="midtown.jpg" width="49%" alt="Driving a yellow cab through Midtown at dusk"></a>
 </p>
 
-This is the game from Bijan Bowen’s Claude Opus 5.6 test. The entire game lives in [`gridlock.cpp`](gridlock.cpp). It generates the streets, vehicles, people, sound effects and music at startup.
+This is a Linux port (with macOS support preserved) of the game from Bijan Bowen’s Claude Opus 5.6 test. The entire game lives in [`gridlock.cpp`](gridlock.cpp), with a thin Linux compatibility layer in [`linux_compat.h`](linux_compat.h) replacing Apple's Cocoa/CoreGraphics/CoreText/AudioToolbox frameworks with SDL2, libepoxy, Cairo, FreeType2, and Fontconfig. It generates all streets, vehicles, people, sound effects, and music at startup.
+
+### Additions in this fork
+- **Linux support** (Wayland & X11, OpenGL 4.1 Core via SDL2 + libepoxy, Cairo + FreeType2 + Fontconfig rendering, SDL2 audio)
+- **Traffic density slider** in **Options** (0% / OFF to 150%, with live street thinning and save persistence)
+- **NVIDIA GLSL fix** removing dotted white seam artifacts from non-uniform `bump()` derivatives
+
+## Run it on Linux
+
+Install the development libraries (`sdl2`, `libepoxy`, `cairo`, `freetype2`, `fontconfig`, plus `clang` or `g++` and `pkg-config`):
+
+- **Arch / CachyOS**: `sudo pacman -S clang pkgconf sdl2 libepoxy cairo freetype2 fontconfig`
+- **Ubuntu / Debian**: `sudo apt install clang pkg-config libsdl2-dev libepoxy-dev libcairo2-dev libfreetype-dev libfontconfig1-dev`
+- **Fedora**: `sudo dnf install clang pkgconf-pkg-config SDL2-devel libepoxy-devel cairo-devel freetype-devel fontconfig-devel`
+
+Then build and run:
+
+```sh
+make
+./gridlock
+```
+
+Progress is saved in `~/.local/share/GRIDLOCK 02/save.txt` (or `$XDG_DATA_HOME/GRIDLOCK 02/save.txt`). Press **F11**, **Alt+Enter**, or **Super+F** for fullscreen.
 
 ## Run it on macOS
 
