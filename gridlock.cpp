@@ -382,8 +382,9 @@ enum Key {
   K_FIRE,
   K_AIM,
   K_JET,
+  K_CHUTE,
   K_COUNT
-};  // F G H E Q X V T 1-5 RETURN, left mouse (or ctrl), right mouse, alt
+};  // F G H E Q X V T 1-5 RETURN, left mouse, right mouse, alt, ctrl
 struct Input {
   bool down[K_COUNT] = {}, hit[K_COUNT] = {}, rel[K_COUNT] = {};
   bool any = false;
@@ -34934,7 +34935,8 @@ enum SnapFlag {
   SNF_BRAKE = 128,
   SNF_BOARD = 256,
   SNF_HIDE = 512,
-  SNF_JET = 1024
+  SNF_JET = 1024,
+  SNF_CHUTE = 2048
 };  // BOARD: draw the skateboard. HIDE: the player is inside something closed
 enum PMode {
   PM_FOOT,
@@ -35002,7 +35004,7 @@ struct Snap {
   vec3 boardP;
   quat boardQ;
   vec3 pos, vel, up{0, 1, 0};
-  float heading = 0, shake = 0;
+  float heading = 0, shake = 0, chute = 0;
   int flags = 0, mode = PM_BOARD, veh = -1, item = 0;
   vec3 aim;  // item: what is in the player's hand (a Weapon), + 16 while the muzzle flashes; aim: where he points a gun, 0 when he does not
   NpcS npc[NPC_ALL];
@@ -35027,6 +35029,7 @@ static void mixSnap(Snap &o, const Snap &a, const Snap &b, float t) {
   o.up = norm(lerp(a.up, b.up, t));
   o.heading = lerpAng(a.heading, b.heading, t);
   o.shake = lerp(a.shake, b.shake, t);
+  o.chute = lerp(a.chute, b.chute, t);
   o.flags = n.flags;
   o.mode = n.mode;
   o.veh = n.veh;
@@ -35114,8 +35117,8 @@ struct Hero {
   vec3 p{-33, 0, -1}, v;
   float yaw = 0;
   int veh = -1;
-  float hp = 1, armor = 0, stamina = 1, jet = 1;
-  bool jetOn = false, jetLock = false;
+  float hp = 1, armor = 0, stamina = 1, jet = 1, chute = 0;
+  bool jetOn = false, jetLock = false, chuteOn = false;
   long cash = 40;
   float heat = 0;
   int weapon = WP_FISTS, ammo[WP_N] = {};
@@ -35254,6 +35257,87 @@ static void drawJetpack(MB &b, const Skel &s, bool on) {
     float fl = .85f + .25f * sinf(gTime * 47.f);
     R.light((nL + nR) * .5f + dir * .35f, vec3{1.f, .52f, .16f} * (4.5f * fl), 8.5f);
   }
+}
+// ---- redeployable ram-air parachute: arched 7-cell canopy + suspension lines to harness risers ----
+static void drawParachute(MB &b, const Skel &s, float open, vec3 vel) {
+  if (open < .02f) return;
+  vec3 org, rt, up, bk;
+  jetFrame(s, org, rt, up, bk);
+  vec3 fwd = -bk, U{0, 1, 0};
+  vec3 f = flat(fwd);
+  if (len(f) < .1f) f = {1, 0, 0};
+  f = norm(f);
+  vec3 r = norm(cross(U, f));
+  // Subtle banking and pitch into the wind / turns
+  float sideV = clampf(dot(vel, r) * .035f, -.28f, .28f);
+  float fwdV = clampf(dot(vel, f) * .016f, -.15f, .24f);
+  vec3 cu = norm(U + r * -sideV - f * fwdV);
+  vec3 cr = norm(projPlane(r, cu));
+  vec3 cf = norm(cross(cr, cu));
+  float e = smooth(0, 1, open);
+  float span = lerp(.35f, 3.45f, e), chord = lerp(.30f, 1.38f, e), arch = lerp(.12f, .58f, e), lift = lerp(.45f, 2.45f, sqrtf(e));
+  vec3 shL = s.j[J_SHL] + up * .08f, shR = s.j[J_SHR] + up * .08f;
+  vec3 apex = (shL + shR) * .5f + cu * lift - cf * .12f;
+  Finish keepSt = b.st;
+  mat4 keepX = b.X;
+  b.X = mat4();
+  const int CELLS = 7;
+  auto rib = [&](float u, float v, float top) -> vec3 {
+    // u in [-1, 1] across span, v in [-0.5, 0.5] along chord (+front, -rear)
+    float x = u * (span * .5f);
+    float y = -arch * (u * u);
+    float thick = (.10f + .13f * (1 - u * u)) * e;
+    float cam = (1 - 4 * v * v) * thick;
+    float z = v * chord;
+    return apex + cr * x + cu * (y + (top > 0 ? cam : -.18f * cam)) + cf * z;
+  };
+  static const unsigned COL[CELLS] = {0xe84820, 0xf7bc1f, 0xf2efe6, 0xe84820, 0xf2efe6, 0xf7bc1f, 0xe84820};
+  for (int i = 0; i < CELLS; i++) {
+    float u0 = -1.f + 2.f * i / CELLS, u1 = -1.f + 2.f * (i + 1) / CELLS;
+    b.st = S(COL[i], M_CLOTH, .82f);
+    for (int k = 0; k < 4; k++) {
+      float v0 = -.5f + .25f * k, v1 = -.5f + .25f * (k + 1);
+      // Top skin (billowed upward)
+      b.quad(rib(u0, v0, 1), rib(u1, v0, 1), rib(u1, v1, 1), rib(u0, v1, 1));
+      // Bottom skin (facing downward)
+      b.quad(rib(u0, v1, 0), rib(u1, v1, 0), rib(u1, v0, 0), rib(u0, v0, 0));
+    }
+    // Cell vertical ribs + dark air-intake mouth on leading edge
+    if (i > 0) {
+      b.st = S(0x282930, M_CLOTH, .90f);
+      b.quad(rib(u0, -.48f, 0), rib(u0, .48f, 0), rib(u0, .48f, 1), rib(u0, -.48f, 1));
+    }
+    b.st = S(0x16171d, M_CLOTH, .95f);
+    b.quad(rib(u0 + .03f, .46f, 0), rib(u1 - .03f, .46f, 0), rib(u1 - .03f, .46f, 1), rib(u0 + .03f, .46f, 1));
+  }
+  // Wingtip endcaps
+  b.st = S(0xd23818, M_CLOTH, .85f);
+  for (float su : {-1.f, 1.f}) {
+    vec3 a = rib(su, -.48f, 0), c = rib(su, .48f, 0), d = rib(su, .48f, 1), g = rib(su, -.48f, 1);
+    if (su > 0)
+      b.quad(a, c, d, g);
+    else
+      b.quad(c, a, g, d);
+  }
+  // Riser straps from shoulders + 8 taut suspension lines to canopy ribs
+  vec3 risL = shL + cu * (.42f * e) - cr * (.06f * e), risR = shR + cu * (.42f * e) + cr * (.06f * e);
+  b.st = S(0x1f2026, M_CLOTH, .88f);
+  b.cyl(shL, risL, .016f, .014f, 6);
+  b.cyl(shR, risR, .016f, .014f, 6);
+  // Yellow steering toggles near risers
+  b.st = S(0xf7bc1f, M_CARPAINT, .4f);
+  b.cyl(risL - cu * .08f, risL - cu * .18f, .015f, .015f, 6);
+  b.cyl(risR - cu * .08f, risR - cu * .18f, .015f, .015f, 6);
+  b.st = S(0xdcd8cc, M_CLOTH, .90f);
+  static const float LU[4] = {-1.f, -.71f, -.43f, -.14f};
+  for (int i = 0; i < 4; i++) {
+    b.cyl(risL, rib(LU[i], .34f, 0), .0045f, .0045f, 4, false);
+    b.cyl(risL, rib(LU[i], -.32f, 0), .0045f, .0045f, 4, false);
+    b.cyl(risR, rib(-LU[i], .34f, 0), .0045f, .0045f, 4, false);
+    b.cyl(risR, rib(-LU[i], -.32f, 0), .0045f, .0045f, 4, false);
+  }
+  b.X = keepX;
+  b.st = keepSt;
 }
 // ---- particles, tyre marks and everything else that glows, smokes or splashes ----
 struct Particle {
@@ -44258,7 +44342,7 @@ struct Ears {
     o.water =
         std::max(1.4f * shore * smooth(75, 8, over > 0 ? 0 : dw) * smooth(26, 4, p.y), north * smooth(POND_R + 25, POND_R, len(vec2{p.x, p.z} - POND)) * .5f);
     o.crickets = (north + jersey * .9f) * smooth(.6f, 1, night) * dry;
-    o.wind = .05f + .30f * over + (bridge ? .35f * smooth(5, 40, p.y) : 0) + .35f * smooth(12, 60, p.y) + .22f * gEnv.rain;
+    o.wind = .05f + .30f * over + (bridge ? .35f * smooth(5, 40, p.y) : 0) + .35f * smooth(12, 60, p.y) + .22f * gEnv.rain + s.chute * .55f;
     o.rain = gEnv.rain;
     o.wet = gEnv.wet;
     int pg = 0;
@@ -54437,6 +54521,7 @@ struct Skater {
 
   // ---- bail ----
   void bail(const char *why) {
+    hero.chuteOn = false;
     if (st == SK_BAIL) return;
     bool fresh = !cb.on && st != SK_AIR;
     beginRec();
@@ -54851,6 +54936,7 @@ struct Skater {
       if (flipT < flipDur * .72f) return false;
       endFlip();
     }
+    hero.chuteOn = false;
     scoreSpin();
     gdir = dot(vel, bd) >= 0 ? 1.f : -1.f;
     float ry = atan2f(bd.z * gdir, bd.x * gdir), a = wrapPi(yaw - ry);
@@ -54979,6 +55065,7 @@ struct Skater {
     if (!why && off > 1.10f) why = "Sideways landing!";
     if (!why && imp > 11.8f) why = "Too much air!";
     setY(g.y);
+    hero.chuteOn = false;
     if (why) {
       bail(why);
       return;
@@ -55414,8 +55501,35 @@ struct Skater {
   }
   void air_(const Input &in) {
     airT += DT;
+    bool wantChute = in.down[K_CHUTE] && airT > .10f;
+    if (wantChute != hero.chuteOn) {
+      hero.chuteOn = wantChute;
+      snd.play(wantChute ? SX_WHOOSH : SX_FLUTTER, wantChute ? .85f : .55f, 0, wantChute ? .85f : 1.2f);
+      if (wantChute) {
+        vert = false;
+        shake = std::max(shake, .25f);
+        vel.y = std::max(vel.y, -6.f);
+        if (!cb.on) beginRec();
+      }
+    }
     vel.y -= GRAV * DT;
-    if (hero.jetOn) {
+    if (hero.chuteOn) {
+      vert = false;
+      float targetSink = hero.jetOn ? 5.2f : -2.2f;
+      vel.y = damp(vel.y, targetSink, hero.jetOn ? 4.5f : (vel.y > 0 ? 1.8f : 9.f), DT);
+      vec3 cf = norm(flat(hero.look)), cr{-cf.z, 0, cf.x};
+      float fwdIn = (in.down[K_UP] ? 1.f : 0.f) - (in.down[K_DOWN] ? 1.f : 0.f);
+      float sideIn = (in.down[K_RIGHT] ? 1.f : 0.f) - (in.down[K_LEFT] ? 1.f : 0.f);
+      float fwdSpd = fwdIn < 0 ? 2.2f : fwdIn > 0 ? (hero.jetOn ? 14.5f : 11.5f) : 6.5f;
+      vec3 wantV = cf * fwdSpd + cr * (sideIn * 9.0f);
+      float wSpd = len(wantV), maxSpd = hero.jetOn ? 15.5f : 12.5f;
+      if (wSpd > maxSpd) wantV *= maxSpd / wSpd;
+      vec3 hv = damp(flat(vel), wantV, 6.5f, DT);
+      vel.x = hv.x;
+      vel.z = hv.z;
+      if (len(hv) > 1.f) yaw += wrapPi(atan2f(hv.z, hv.x) - yaw) * (1 - expf(-8.f * DT));
+      if (cb.on) cb.timer = COMBO_T;
+    } else if (hero.jetOn) {
       vert = false;
       vel.y = std::min(14.5f, vel.y + (GRAV + 8.5f) * DT);
       vec3 lk = norm(flat(hero.look)), hv = flat(vel);
@@ -55437,7 +55551,7 @@ struct Skater {
     wantMod = in.down[K_UP] ? 1 : in.down[K_DOWN] ? -1 : 0;
     float rt = vert ? 9 : seekRail();
     // spin with A / D; let go and the board lines itself up for the landing
-    spinV = damp(spinV, steer * SPIN_RATE, 11, DT);
+    spinV = hero.chuteOn ? damp(spinV, 0, 14, DT) : damp(spinV, steer * SPIN_RATE, 11, DT);
     yaw += spinV * DT;
     spin += spinV * DT;
     bool idle_ = fabsf(steer) < .3f;
@@ -55673,7 +55787,9 @@ struct Skater {
     if (landT < .02f) f |= SNF_LAND;
     if (brakeT > 0) f |= SNF_BRAKE;
     if (hero.jetOn) f |= SNF_JET;
+    if (hero.chuteOn) f |= SNF_CHUTE;
     s.flags = f;
+    s.chute = hero.chute;
   }
 };
 static Skater sk8;
@@ -55793,13 +55909,32 @@ struct Player {
     loc = solveBody(moveBody({0, 0, 0}, 0, Move(), look, clock));
     sk = world(loc);
   }
-  void toBoard() {
+  void toBoard(bool inAir = false) {
+    vec3 p = hero.p, v3 = inAir ? vec3{hv.x, vy, hv.z} : hero.v;
+    float y = inAir && len(hv) > 1.f ? atan2f(hv.z, hv.x) : hero.yaw;
+    bool keepChute = inAir && hero.chuteOn;
+    float keepChuteVal = inAir ? hero.chute : 0.f;
     float v = std::min(len(flat(hero.v)), 7.f);
     mode(PM_BOARD);
     board = true;
     aiming = false;
     aimW = 0;
-    sk8.respawn(hero.p, hero.yaw);
+    sk8.respawn(p, y);
+    if (inAir) {
+      sk8.pos = p;
+      sk8.vel = v3;
+      sk8.yaw = y;
+      sk8.toAir(false);
+      sk8.airT = std::max(airT, .2f);
+      sk8.align = true;
+      sk8.fade = 1;
+      sk8.manDead = true;
+      hero.chuteOn = keepChute;
+      hero.chute = keepChuteVal;
+      sk8.animate();
+      snd.play(SX_CATCH, .65f, 0, 1.1f);
+      return;
+    }
     sk8.vel = yawDir(hero.yaw) * std::max(v, 1.2f);
     sk8.fade = 1;
     sk8.pushT = .10f;
@@ -56091,6 +56226,7 @@ struct Player {
   }
   void landed(float imp) {
     ground = true;
+    hero.chuteOn = false;
     vy = 0;
     shake = std::max(shake, sat((imp - 5) / 10) * .4f);
     float sp = len(hv);
@@ -56255,7 +56391,10 @@ struct Player {
     } else {
       if (vy > 0 && W.ray(hero.p + vec3{0, 1.4f, 0}, {0, 1, 0}, .25f) < .25f) vy = 0;
       vy -= 11.6f * dt;
-      if (hero.jetOn) vy = std::min(13.5f, vy + 20.5f * dt);
+      if (hero.chuteOn)
+        vy = damp(vy, hero.jetOn ? 5.2f : -2.2f, hero.jetOn ? 4.5f : (vy > 0 ? 1.8f : 9.f), dt);
+      else if (hero.jetOn)
+        vy = std::min(13.5f, vy + 20.5f * dt);
       p.y = hero.p.y + vy * dt;
       airTop = std::max(airTop, p.y);
       if (p.y <= gy) {
@@ -56330,6 +56469,10 @@ struct Player {
       beginEnter(nearVeh);
       return;
     }
+    if (in.hit[K_BOARD] && sinceMode > .2f && !ground && act == A_AIR) {
+      toBoard(true);
+      return;
+    }
     deckBuf = in.hit[K_BOARD] && sinceMode > .05f ? .9f : deckBuf - dt;
     if (deckBuf > 0 && sinceMode > .2f && ground && act == A_MOVE && plat < 0) {
       toBoard();
@@ -56371,6 +56514,16 @@ struct Player {
       if (actT > actD || (wl > .1f && actT > actD * .45f)) go(A_MOVE, 0, .16f);
     } else if (act == A_HIT) {
       hv = damp(hv, yawDir(hero.yaw) * (actT < actD * .45f ? lungeV : 0), 12, dt);
+    } else if (hero.chuteOn && !ground) {
+      vec3 cf = norm(flat(hero.look)), cr{-cf.z, 0, cf.x};
+      float fwdIn = axis(in, K_UP, K_DOWN), sideIn = axis(in, K_RIGHT, K_LEFT);
+      float fwdSpd = fwdIn < 0 ? 2.2f : fwdIn > 0 ? (hero.jetOn ? 14.5f : 11.5f) : 6.5f;
+      vec3 wantV = cf * fwdSpd + cr * (sideIn * 9.0f);
+      float wSpd = len(wantV), maxSpd = hero.jetOn ? 15.5f : 12.5f;
+      if (wSpd > maxSpd) wantV *= maxSpd / wSpd;
+      hv = damp(hv, wantV, 6.5f, dt);
+      if (len(hv) > .8f) hero.yaw = lerpAng(hero.yaw, atan2f(hv.z, hv.x), 1 - expf(-9.f * dt));
+      lean = damp(lean, clampf(sideIn * .28f, -.28f, .28f), 8, dt);
     } else
       steerBody(w, top, dt, aiming);
     if (in.hit[K_OLLIE] && ground && act != A_ROLL && act != A_HIT) {
@@ -56401,13 +56554,22 @@ struct Player {
     }
     if (act == A_AIR) {
       airT += dt;
-      if (!in.down[K_OLLIE] && !hero.jetOn && vy > 2.4f) vy = damp(vy, 2.4f, 10, dt);
-      if (airT > .14f && vy < 3 && (in.down[K_OLLIE] || wl > .1f)) {
+      if (!in.down[K_OLLIE] && !hero.jetOn && !hero.chuteOn && vy > 2.4f) vy = damp(vy, 2.4f, 10, dt);
+      if (airT > .14f && vy < 3 && !hero.chuteOn && (in.down[K_OLLIE] || wl > .1f)) {
         Ledge l;
         vec3 d = wl > .1f ? norm(w) : yawDir(hero.yaw);
         if (dot(d, yawDir(hero.yaw)) > .5f && findLedge(d, .62f, 1.95f, l) && l.h > .55f) {
           startClimb(l);
           return;
+        }
+      }
+      bool wantChute = in.down[K_CHUTE] && airT > .10f;
+      if (wantChute != hero.chuteOn) {
+        hero.chuteOn = wantChute;
+        snd.play(wantChute ? SX_WHOOSH : SX_FLUTTER, wantChute ? .85f : .55f, 0, wantChute ? .85f : 1.2f);
+        if (wantChute) {
+          vy = std::max(vy, -6.f);
+          shake = std::max(shake, .25f);
         }
       }
     }
@@ -57330,7 +57492,8 @@ struct Player {
       closing = i;
       closeT = .4f;
     }
-    hero.hurt(std::max(0.f, v - 9) * .007f);
+    const bool airVeh = !(c.contact[0] || c.contact[1] || c.contact[2] || c.contact[3]);
+    if (!airVeh) hero.hurt(std::max(0.f, v - 9) * .007f);
     gEvents.push(EV_EXIT, c.p, v, i, 0);
     thrown(c.v * .94f + out * (two ? 1.8f : 3.1f) + vec3{0, .8f, 0}, cross(vec3{0, 1, 0}, norm(flat(c.v))) * std::min(7.f, v * .45f) + vec3{0, r.r(-2, 2), 0},
            i);
@@ -57350,6 +57513,30 @@ struct Player {
     wire = std::max(0.f, wire - dt);
     if (c.door != 0) c.door = sgn(c.door) * std::max(0.f, fabsf(c.door) - dt * 3.6f);
     const bool two = c.s().cls != VC_CAR, air = !(c.contact[0] || c.contact[1] || c.contact[2] || c.contact[3]);
+    if (two && (air || len(c.v) > 8.f) && in.hit[K_CHUTE] && sinceMode > .2f && !hero.dead) {
+      int i = hero.veh;
+      vec3 p = c.at({c.s().seat.x, c.s().cy + c.s().half.y + .45f, 0});
+      vec3 v = c.v;
+      float sp = len(flat(v));
+      float y = sp > 1.f ? atan2f(v.z, v.x) : c.yaw();
+      c.driver = -1;
+      c.in = VehCtl();
+      hero.veh = -1;
+      toFoot(p, y);
+      ignoreCar = i;
+      ignoreT = .75f;
+      ground = false;
+      hv = flat(v) * .60f;
+      float lift = clampf((sp - 8.f) * .32f, 2.2f, 18.f);
+      vy = std::max(v.y, 0.f) + lift;
+      airT = .3f;
+      airTop = p.y;
+      go(A_AIR, 0, .15f);
+      hero.chuteOn = true;
+      shake = std::max(shake, .28f + sat(sp / 80.f) * .25f);
+      snd.play(SX_WHOOSH, .95f, 0, .78f);
+      return;
+    }
     VehCtl k;
     float v = c.speed(), go_ = axis(in, K_UP, K_DOWN);
     if (wire <= 0 && !hero.dead) {
@@ -57419,6 +57606,25 @@ struct Player {
       vec3 up = rag.p[J_CHEST] - rag.p[J_PELVIS];
       if (len(flat(up)) > .1f) hero.yaw = lerpAng(hero.yaw, atan2f(up.z, up.x), 1 - expf(-3 * dt));
       if (hero.dead) return;
+      // Mid-air recovery from a high-speed vehicle bail directly into parachute glide
+      if (in.hit[K_CHUTE] && hero.p.y > W.ground(hero.p.x, hero.p.z, hero.p.y + .4f).y + 1.0f) {
+        vec3 p = hero.p, v = hero.v;
+        float y = len(flat(v)) > 1.f ? atan2f(v.z, v.x) : atan2f(hero.look.z, hero.look.x);
+        Skel k = moved(rag.raw(), p, y, {0, 0, 0}, 0);
+        toFoot(p, y);
+        loc = k;
+        blend(.22f);
+        ground = false;
+        hv = flat(v) * .55f;
+        vy = std::max(v.y, -4.f);
+        airT = .3f;
+        airTop = p.y;
+        go(A_AIR, 0, .15f);
+        hero.chuteOn = true;
+        shake = std::max(shake, .28f);
+        snd.play(SX_WHOOSH, .9f, 0, .82f);
+        return;
+      }
       bool hurry = false;
       for (int k = K_UP; k <= K_MANUAL; k++) hurry |= in.hit[k];
       float wy = waterY(hero.p.x, hero.p.z);
@@ -57689,6 +57895,12 @@ struct Player {
     } else {
       hero.jet = std::min(1.f, hero.jet + dt / 60.f);
     }
+    // Redeployable parachute inflation state
+    if (over || (hero.mode != PM_FOOT && hero.mode != PM_BOARD)) hero.chuteOn = false;
+    if (hero.mode == PM_FOOT && ground) hero.chuteOn = false;
+    if (hero.mode == PM_BOARD && sk8.st != SK_AIR) hero.chuteOn = false;
+    hero.chute = damp(hero.chute, hero.chuteOn ? 1.f : 0.f, hero.chuteOn ? 11.f : 15.f, dt);
+    if (hero.chute < .01f && !hero.chuteOn) hero.chute = 0.f;
     if (hero.mode == PM_BOARD) {
       nearVeh = -1;
       aboard(k);
@@ -57780,6 +57992,14 @@ struct Player {
         k.v[q ? KP_RX : KP_LX] += .14f * fl * sinf(a);
       }
       BodyIn o = poseBody(b, hero.yaw, k, look, grip);
+      if (hero.chute > .12f) {
+        vec3 rt = cross(F, U);
+        float w = smooth(.12f, .65f, hero.chute);
+        for (int q = 0; q < 2; q++) {
+          vec3 hand = o.pelvis + U * .72f + rt * (q ? .26f : -.26f) + F * .10f;
+          reachTo(o, q, hand, -F * .4f + rt * (q ? .7f : -.7f) - U * .3f, w);
+        }
+      }
       if (aimW > .02f) aimPose(o, aimDir, hero.weapon == WP_SMG, aimW, kick);
       return o;
     }
@@ -58050,6 +58270,7 @@ struct Player {
     if (hide || len(v.eye - s.sk.j[J_HEAD]) < .42f) return;
     drawPerson(b, s.sk, look, 0);
     drawJetpack(b, s.sk, (s.flags & SNF_JET) != 0);
+    drawParachute(b, s.sk, s.chute, s.vel);
     drawItem(s.sk, s.item, s.aim);
     if (s.mode != PM_CAR && s.mode != PM_BIKE && s.mode != PM_SWIM) fx.feet(s.sk, len(s.pos - v.eye));
   }
@@ -58086,6 +58307,8 @@ struct Player {
     if (hero.mode == PM_BOARD) {
       s.flags |= SNF_BOARD;
       if (hero.jetOn) s.flags |= SNF_JET;
+      if (hero.chuteOn) s.flags |= SNF_CHUTE;
+      s.chute = hero.chute;
       return;
     }
     s.sk = sk;
@@ -58095,6 +58318,8 @@ struct Player {
     s.heading = hero.yaw;
     s.flags = hero.mode == PM_FOOT && ground ? SNF_GROUND : 0;
     if (hero.jetOn) s.flags |= SNF_JET;
+    if (hero.chuteOn) s.flags |= SNF_CHUTE;
+    s.chute = hero.chute;
     if (hero.mode == PM_RAGDOLL && rag.upT < 0) s.flags |= SNF_BAIL;
     s.item = hero.mode == PM_FOOT && act != A_CLIMB && act != A_VAULT && act != A_FENCE ? hero.weapon | (flashT > 0 ? 16 : 0) : 0;
     s.aim = hero.mode == PM_FOOT && gunOut() ? aimDir * aimW : vec3{0, 0, 0};
@@ -70166,9 +70391,9 @@ static const KeySheet &keySheet(int g) {
   static const KeySheet S[GU_N] = {
       {"ON FOOT",
        IC_WALK,
-       {{"W A S D", "Move"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump"}, {"ALT", "Jetpack"}, {"F", "Take a ride"}, {"G", "Skateboard"}, {"J", "Punch"}, {"M", "Map"}},
+       {{"W A S D", "Move"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump"}, {"ALT", "Jetpack"}, {"CTRL", "Parachute"}, {"F", "Take a ride"}, {"G", "Skateboard"}, {"M", "Map"}},
        {{"MOVE",
-         {{"W A S D", "Walk"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump, climb, vault"}, {"ALT", "Jetpack boost"}, {"X", "Crouch, sneak"}, {"MOUSE", "Look around"}, {"V", "Look back"}}},
+         {{"W A S D", "Walk / Steer chute"}, {"SHIFT", "Sprint"}, {"SPACE", "Jump, climb, vault"}, {"ALT", "Hold: jetpack boost"}, {"CTRL", "Air: hold parachute"}, {"X", "Crouch, sneak"}, {"MOUSE", "Look around"}, {"V", "Look back"}}},
         {"RIDES, SHOPS", {{"F", "Get in, steal it"}, {"G", "Drop the skateboard"}, {"E", "Buy, answer, go in"}}},
         {"FIGHT",
          {{"J", "Punch, swing, fire"},
@@ -70186,6 +70411,7 @@ static const KeySheet &keySheet(int g) {
           {"A D", "Steer, spin in the air"},
           {"SPACE", "Hold, let go to ollie"},
           {"ALT", "Hold: jetpack boost"},
+          {"CTRL", "Air: hold parachute"},
           {"SHIFT", "Hold: manual, W S balance"},
           {"A D", "Balance on a rail"},
           {"E", "Grab a car's bumper"}}},
@@ -70365,7 +70591,7 @@ struct Hud {
     float w;
   };
   static bool isKey(const std::string &w, const std::string &before) {
-    static const char *big[] = {"SPACE", "SHIFT", "TAB", "ENTER", "ESC", "WASD", "CTRL"};
+    static const char *big[] = {"SPACE", "SHIFT", "TAB", "ENTER", "ESC", "WASD", "CTRL", "ALT"};
     for (auto k : big)
       if (w == k) return true;
     if (w.size() != 1 || !(isupper((unsigned char)w[0]) || isdigit((unsigned char)w[0]))) return false;
@@ -74320,7 +74546,7 @@ static int mapKey(int code) {
       {46, K_METHOD},     {6, K_REPLAY},      {8, K_CAM},        {15, K_RESET}, {11, K_MUSIC}, {35, K_PAUSE}, {53, K_PAUSE}, {48, K_HELP},
       {3, K_ENTER},       {5, K_BOARD},       {4, K_HORN},       {14, K_ACT},   {12, K_Q},     {7, K_X},      {9, K_V},      {17, K_T},
       {18, K_1},          {19, K_2},          {20, K_3},         {21, K_4},     {23, K_5},     {36, K_OK},    {76, K_OK},    {SRC_SHIFT, K_MANUAL},
-      {SRC_CTRL, K_FIRE}, {SRC_ALT, K_JET},   {SRC_LEFT, K_FIRE}, {SRC_RIGHT, K_AIM}};
+      {SRC_CTRL, K_CHUTE}, {SRC_ALT, K_JET},   {SRC_LEFT, K_FIRE}, {SRC_RIGHT, K_AIM}};
   for (auto &q : k)
     if (q.first == code) return q.second;
   return -1;
@@ -74369,7 +74595,7 @@ static int mapKey(int code) {
     case SDL_SCANCODE_RETURN:
     case SDL_SCANCODE_KP_ENTER: return K_OK;
     case SRC_SHIFT: return K_MANUAL;
-    case SRC_CTRL:
+    case SRC_CTRL: return K_CHUTE;
     case SRC_LEFT: return K_FIRE;
     case SRC_ALT: return K_JET;
     case SRC_RIGHT: return K_AIM;
